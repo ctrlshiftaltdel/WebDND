@@ -1,0 +1,15 @@
+[package]
+name = "combat-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+advancement-lock.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rand.workspace = true
+rayon.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+serde_norway.workspace = true

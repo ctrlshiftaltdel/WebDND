@@ -1,0 +1,49 @@
+TalkDND
+Copyright (c) 2026 ctrlshiftaltdel
+
+This work includes material taken from the System Reference Document 5.1
+("SRD 5.1") by Wizards of the Coast LLC and available at
+https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is
+licensed under the Creative Commons Attribution 4.0 International License
+available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+This work includes material taken from the System Reference Document 5.2.1
+("SRD 5.2.1") by Wizards of the Coast LLC and available at
+https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.2.1 is
+licensed under the Creative Commons Attribution 4.0 International License
+available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+Files containing SRD-derived data (game mechanics re-expressed in the
+combat-sim YAML format):
+  - LetsPlay/Rules/combat/common/*.yaml        SRD 5.1 and SRD 5.2.1
+  - LetsPlay/Rules/combat/2014/**/*.yaml       SRD 5.1
+  - LetsPlay/Rules/combat/2024/**/*.yaml       SRD 5.2.1
+  - LetsPlay/Rules/combat/2014/srd/*.yaml      SRD 5.1, generated from the
+    5e-database JSON (https://github.com/5e-bits/5e-database, MIT License)
+  - LetsPlay/Rules/combat/2014/srd/*.pack.json SRD 5.1, generated from the
+    5e-database JSON (https://github.com/5e-bits/5e-database, MIT License)
+  - LetsPlay/Rules/combat/2024/srd/*.pack.json SRD 5.2.1, generated from the
+    5e-database JSON (https://github.com/5e-bits/5e-database, MIT License)
+  - LetsPlay/Rules/combat/2024/srd/srd-5.2.1-rules-prose.pack.json
+    SRD 5.2.1 rules text, extracted from the SRD PDF conversion
+
+Dungeons & Dragons and D&D are trademarks of Wizards of the Coast LLC. This
+project is unofficial fan content and is not affiliated with or endorsed by
+Wizards of the Coast.
+
+The agent-orchestration files in this repository (the root development
+contract AGENTS.md, kit/orchestration.md, editions/, templates/, scripts/
+(orchestrator.py, validate_kit.py, check_drift.py, check_scope.py,
+report_metrics.py, run_delivery_scenarios.py, architecture/,
+self_improvement/, update_agentorch/), tests/, and MANIFEST.json) are taken
+from AgentOrch 1.6.3, MIT License, https://github.com/ctrlshiftaltdel/AgentOrch. The kit
+license text is in LICENSE.md. TalkDND's own code and original documents
+remain under LICENSE.
+
+pdf2md (LetsPlay/tools/pdf2md) contains text-repair, table-repair, heading and
+check routines ported from ConvertPDF by the project owner, relicensed here
+under the MIT License. Its English word list is downloaded at setup time from
+dwyl/english-words (public domain / Unlicense). PyMuPDF and pymupdf4llm
+(AGPL-3.0), RapidOCR (Apache-2.0) and the optional PaddleOCR / PaddlePaddle
+(Apache-2.0) are installed separately by uv and are not distributed with
+TalkDND.

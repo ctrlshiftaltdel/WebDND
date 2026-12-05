@@ -1,0 +1,963 @@
+//! Command-line interface for the v2 engine.
+//!
+//! Commands load the self-contained state file, run one engine operation,
+//! append the emitted lines, and save. `new`, `content` and `simulate` are the
+//! only commands that need content sources.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
+
+use crate::ai::Ai;
+use crate::content::loader::Ruleset;
+use crate::content::{self, ContentSources, ItemKind, ShownItem};
+use crate::dice::{DiceRng, RollMode};
+use crate::engine::{
+    self, AddConditionOptions, FallOptions, GrappleOptions, ReadyOptions, RestKind, ShoveMode,
+    ShoveOptions, UseOptions,
+};
+use crate::playtest::{self, Outcome, Stage};
+use crate::sim::{self, SimulationConfig};
+use crate::space::FallAbility;
+use crate::state::{
+    resolve_state_path, AddSpec, EncounterState, NewEncounter, ReadyResponse, ReadyTrigger,
+};
+
+// The shared transition gate and control-file names (ADV-P1-1pre). `combat-sim`
+// depends on `advancement-lock` directly; it must never depend on `talkdnd`.
+use ::advancement_lock as gate;
+
+/// Global options shared by every command.
+#[derive(Debug, Parser)]
+#[command(
+    name = "combat-sim",
+    version,
+    about = "Headless D&D 5e (2014 / 2024 rules, selected per campaign) combat helper",
+    after_help = gate::REFUSAL_HELP
+)]
+pub struct Cli {
+    /// Persisted encounter state. A bare name resolves to
+    /// `<manifest state_dir>/NAME.state.json`, or `./NAME.state.json`.
+    #[arg(long, global = true, value_name = "NAME")]
+    pub state: Option<PathBuf>,
+
+    /// Seed for deterministic rolls (tests and replays only).
+    #[arg(long, global = true, value_name = "N")]
+    pub seed: Option<u64>,
+
+    /// Emit machine-readable JSON where supported.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Additional content library directory (repeatable).
+    #[arg(long = "lib", global = true, value_name = "DIR")]
+    pub lib: Vec<PathBuf>,
+
+    /// Additional adventure content directory (repeatable).
+    #[arg(long = "adventure", global = true, value_name = "DIR")]
+    pub adventure: Vec<PathBuf>,
+
+    /// Additional character file or directory (repeatable).
+    #[arg(long = "chars", global = true, value_name = "PATH")]
+    pub chars: Vec<PathBuf>,
+
+    /// Campaign manifest; falls back to COMBAT_SIM_CAMPAIGN.
+    #[arg(long = "campaign", global = true, value_name = "FILE")]
+    pub campaign: Option<PathBuf>,
+
+    /// Player-facing view: unidentified monsters show an appearance
+    /// description instead of their real name (status/log/simulate).
+    #[arg(long, global = true)]
+    pub player: bool,
+
+    /// Save folder (identified.yaml, rolls.log). Defaults to TALKDND_SAVE or
+    /// the folder above the campaign's combat/ directory.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub save: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// One CLI action.
+#[derive(Debug, Subcommand, Serialize, Deserialize)]
+pub enum Command {
+    /// Create a new encounter state from an encounter id.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    New {
+        #[arg(long, value_name = "ID")]
+        encounter: String,
+        /// Comma-separated party creature ids.
+        #[arg(long, value_name = "A,B,C")]
+        party: Option<String>,
+        /// Default party zone.
+        #[arg(long, value_name = "ZONE")]
+        party_zone: Option<String>,
+        /// Extra members: `id[:count][@zone]` (repeatable).
+        #[arg(long = "add", value_name = "ID[:N][@ZONE]")]
+        add: Vec<String>,
+    },
+
+    /// Start an ad-hoc encounter without writing scene/encounter YAML:
+    /// a 5-row grid, the party in zone `near`, foes in zone `far`, `--distance` ft apart.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Quick {
+        /// Foes: `id[:count][@zone]` (repeatable; zone `near` or `far`, default far).
+        #[arg(long = "foe", value_name = "ID[:N][@ZONE]", required = true)]
+        foes: Vec<String>,
+        /// Comma-separated party creature ids (default: the campaign party).
+        #[arg(long, value_name = "A,B,C")]
+        party: Option<String>,
+        /// Feet between the two zones.
+        #[arg(long, default_value_t = 30)]
+        distance: i32,
+        /// Light: bright, dim or dark.
+        #[arg(long, default_value = "bright")]
+        light: String,
+    },
+
+    /// Roll initiative.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Init {
+        /// Fixed initiative total for one combatant, repeatable.
+        #[arg(long = "set", value_name = "NAME=TOTAL")]
+        set: Vec<String>,
+        /// Surprised combatant (2024: rolls initiative with Disadvantage), repeatable.
+        #[arg(long = "surprised", value_name = "NAME")]
+        surprised: Vec<String>,
+        /// Combatant rolling initiative with Advantage (e.g. Invisible), repeatable.
+        #[arg(long = "adv", value_name = "NAME")]
+        adv: Vec<String>,
+        /// Combatant rolling initiative with Disadvantage, repeatable.
+        #[arg(long = "dis", value_name = "NAME")]
+        dis: Vec<String>,
+    },
+
+    /// Show the current encounter.
+    Status {
+        /// Hide save DCs in the displayed status.
+        #[arg(long)]
+        hide_dc: bool,
+    },
+
+    /// Resolve one attack or multiattack. Extra Attack data resolves every
+    /// attack in the Attack action; use `--unarmed` or `--offhand` for the
+    /// special attack forms.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Attack {
+        attacker: String,
+        target: String,
+        /// Attack id or name (omit with --unarmed).
+        #[arg(required_unless_present = "unarmed")]
+        attack: Option<String>,
+        #[arg(long)]
+        adv: bool,
+        #[arg(long)]
+        dis: bool,
+        #[arg(long, conflicts_with_all = ["unarmed", "offhand"])]
+        multi: bool,
+        #[arg(long)]
+        no_reactions: bool,
+        /// Knock out instead of kill if a melee attack drops the target to 0 HP (2024 PHB).
+        #[arg(long)]
+        nonlethal: bool,
+        /// Unarmed Strike: 1 + STR (2014) or 1d3 + STR (2024), bludgeoning,
+        /// without weapon properties or masteries.
+        #[arg(long, conflicts_with = "offhand")]
+        unarmed: bool,
+        /// Two-Weapon Fighting: attack with a different Light melee weapon
+        /// using the bonus action after a Light main-hand Attack action.
+        #[arg(long)]
+        offhand: bool,
+        /// Resolve exactly one attack from the Attack action and leave the
+        /// remaining Extra Attack slots open for a later attack/grapple/shove.
+        #[arg(long, conflicts_with_all = ["multi", "offhand"])]
+        one: bool,
+        /// Attack outside your turn (readied attack, DM ruling).
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Grapple a creature in reach (2014 Athletics contest, 2024 STR/DEX save).
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Grapple {
+        attacker: String,
+        target: String,
+        /// Target's defense: 2014 `athletics`/`acrobatics`, 2024 `str`/`dex`.
+        /// Omit to let the target use its best legal defense (logged).
+        #[arg(long, value_name = "DEFENSE")]
+        defense: Option<String>,
+        /// Act outside your turn (readied action, DM ruling).
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Shove a creature in reach: knock it down or move it 5 ft away.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Shove {
+        attacker: String,
+        target: String,
+        /// `knock-down` or `away` (default: knock-down).
+        #[arg(long, value_enum, default_value_t = ShoveModeArg::KnockDown)]
+        mode: ShoveModeArg,
+        /// Target's defense: 2014 `athletics`/`acrobatics`, 2024 `str`/`dex`.
+        #[arg(long, value_name = "DEFENSE")]
+        defense: Option<String>,
+        /// Act outside your turn (readied action, DM ruling).
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Apply damage from an expression or flat number.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Damage {
+        target: String,
+        expression: String,
+        #[arg(long = "type", value_name = "T")]
+        damage_type: Option<String>,
+        #[arg(long)]
+        crit: bool,
+        /// The damage is a melee blow that knocks out at 0 HP instead of killing.
+        #[arg(long)]
+        nonlethal: bool,
+    },
+
+    /// Heal a creature.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Heal {
+        target: String,
+        expression: String,
+        /// Creature whose healing is being applied.
+        #[arg(long = "from", value_name = "NAME")]
+        from: Option<String>,
+        /// Spend one spell slot of this level from --from (prefer `cast`).
+        #[arg(long, value_name = "N", requires = "from")]
+        slot: Option<i32>,
+    },
+
+    /// Roll a saving throw.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Save {
+        who: String,
+        ability: String,
+        dc: i32,
+        #[arg(long)]
+        adv: bool,
+        #[arg(long)]
+        dis: bool,
+    },
+
+    /// Roll a skill or ability check.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Check {
+        who: String,
+        skill_or_ability: String,
+        dc: i32,
+        #[arg(long)]
+        adv: bool,
+        #[arg(long)]
+        dis: bool,
+        #[arg(long, default_value_t = 0)]
+        bonus: i32,
+    },
+
+    /// Roll an arbitrary dice expression.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Roll {
+        expression: String,
+        #[arg(long)]
+        adv: bool,
+        #[arg(long)]
+        dis: bool,
+        #[arg(long)]
+        dc: Option<i32>,
+        /// Critical hit: double every damage die (modifiers once). Same in 2014 and 2024.
+        #[arg(long)]
+        crit: bool,
+    },
+
+    /// Cast an owned ability.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Cast {
+        who: String,
+        ability: String,
+        targets: Vec<String>,
+        #[arg(long)]
+        option: Option<usize>,
+        #[arg(long)]
+        slot: Option<i32>,
+        /// Declare a material component verbatim (required for costly or
+        /// consumed materials; logged, never matched against inventory).
+        #[arg(long, value_name = "TEXT")]
+        material: Option<String>,
+        /// DM override: skip component declarations (logged as COMPONENTS IGNORED).
+        #[arg(long)]
+        ignore_components: bool,
+        /// Confirm that the DM will settle effects that the engine cannot apply.
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        #[serde(default)]
+        confirm_manual: Option<bool>,
+        #[arg(long)]
+        adv: bool,
+        #[arg(long)]
+        dis: bool,
+        #[arg(long)]
+        no_reactions: bool,
+        /// Knock out instead of kill if a melee attack drops the target to 0 HP (2024 PHB).
+        #[arg(long)]
+        nonlethal: bool,
+        /// Act outside your turn with a non-reaction ability (readied action, DM ruling).
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Use an owned ability or a creature attack.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Use {
+        who: String,
+        ability: String,
+        targets: Vec<String>,
+        #[arg(long)]
+        option: Option<usize>,
+        #[arg(long)]
+        slot: Option<i32>,
+        /// Declare a material component verbatim (required for costly or
+        /// consumed materials; logged, never matched against inventory).
+        #[arg(long, value_name = "TEXT")]
+        material: Option<String>,
+        /// DM override: skip component declarations (logged as COMPONENTS IGNORED).
+        #[arg(long)]
+        ignore_components: bool,
+        /// Confirm that the DM will settle effects that the engine cannot apply.
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        #[serde(default)]
+        confirm_manual: Option<bool>,
+        #[arg(long)]
+        adv: bool,
+        #[arg(long)]
+        dis: bool,
+        #[arg(long)]
+        no_reactions: bool,
+        /// Knock out instead of kill if a melee attack drops the target to 0 HP (2024 PHB).
+        #[arg(long)]
+        nonlethal: bool,
+        /// Act outside your turn with a non-reaction ability (readied action, DM ruling).
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Add or remove a condition.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Condition {
+        #[command(subcommand)]
+        command: ConditionCommand,
+    },
+
+    /// Move a combatant to another zone or grid cell.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Move {
+        who: String,
+        /// Destination zone (grid: any free cell with that zone tag).
+        #[arg(conflicts_with = "to")]
+        zone: Option<String>,
+        /// Exact grid destination, for example `--to 3,2`.
+        #[arg(long, value_name = "X,Y")]
+        to: Option<String>,
+        /// Skip opportunity attacks from creatures being left.
+        #[arg(long)]
+        no_oa: bool,
+    },
+
+    /// Prepare one response to a perceivable trigger (Ready action).
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Ready {
+        who: String,
+        /// Perceivable circumstance, recorded in the combat log.
+        #[arg(long)]
+        trigger: String,
+        /// Structured trigger kind used for automatic matching.
+        #[arg(long = "on", value_enum, default_value_t = ReadyTriggerArg::Manual)]
+        on: ReadyTriggerArg,
+        /// Weapon attack id for the response.
+        #[arg(long, conflicts_with_all = ["unarmed", "ability", "zone", "to"])]
+        attack: Option<String>,
+        /// Unarmed Strike response.
+        #[arg(long, conflicts_with_all = ["ability", "zone", "to"])]
+        unarmed: bool,
+        /// Owned action ability for the response.
+        #[arg(long, conflicts_with_all = ["zone", "to"])]
+        ability: Option<String>,
+        /// Confirm manual settlement when preparing a spell with manual effects.
+        #[arg(long, action = clap::ArgAction::SetTrue)]
+        #[serde(default)]
+        confirm_manual: Option<bool>,
+        /// Response target; targeted responses default to the triggering creature.
+        #[arg(long, conflicts_with_all = ["zone", "to"])]
+        target: Option<String>,
+        /// Movement response destination zone.
+        #[arg(long, conflicts_with = "to")]
+        zone: Option<String>,
+        /// Movement response exact grid cell `X,Y`.
+        #[arg(long, value_name = "X,Y")]
+        to: Option<String>,
+    },
+
+    /// Fire a prepared response explicitly (DM trigger).
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Trigger {
+        who: String,
+        /// Creature that caused the trigger; used when the response has no stored target.
+        #[arg(long)]
+        source: Option<String>,
+    },
+
+    /// Accept or pass a pending player reaction from `status`.
+    ///
+    /// 存档启用成长协议后，处理前取得 SAVE 锁。
+    Reaction { id: String, answer: ReactionAnswer },
+
+    /// Continue a long casting handed off from the campaign clock.
+    LongCast {
+        #[command(subcommand)]
+        action: LongCastCmd,
+    },
+    /// Inspect or explicitly close a saved campaign encounter.
+    ///
+    /// 存档启用成长协议后，登记与结束在写入前取得 SAVE 锁。
+    Encounter {
+        #[command(subcommand)]
+        action: EncounterCmd,
+    },
+
+    /// Clear a prepared response without triggering it.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    ReadyClear { who: String },
+
+    /// Take off or change altitude in a grid scene.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Fly {
+        who: String,
+        /// Height above the local floor in feet (0 lands).
+        altitude_ft: i32,
+    },
+
+    /// Resolve a fall, rolling the R-09 landing check and the 2024 liquid
+    /// landing reaction. Needs a save that has explicit spatial state.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Fall {
+        who: String,
+        /// Pre-rolled Acrobatics total for the R-09 check (DM override).
+        #[arg(long)]
+        landing_check: Option<i32>,
+        /// Pre-rolled liquid-landing total (DM override).
+        #[arg(long)]
+        liquid_check: Option<i32>,
+        /// Ability used for the 2024 liquid-landing reaction.
+        #[arg(long, value_enum, default_value_t = LiquidAbilityArg::Dex)]
+        liquid: LiquidAbilityArg,
+    },
+
+    /// Interact with a scene object.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Interact {
+        who: String,
+        object: String,
+        /// 1-based option number for an object with an options list.
+        #[arg(long)]
+        option: Option<usize>,
+    },
+
+    /// Print zones, edges, objects, triggers and positions.
+    Scene,
+
+    /// Roll a death saving throw.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Deathsave { who: String },
+
+    /// End the current turn and start the next one.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Next,
+
+    /// Print the encounter log.
+    Log {
+        /// Print only the last N lines.
+        #[arg(long)]
+        tail: Option<usize>,
+        /// Hide DCs and their formulas from the displayed log.
+        #[arg(long)]
+        hide_dc: bool,
+    },
+
+    /// Apply a short or long rest.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Rest {
+        #[arg(value_enum)]
+        kind: RestKindArg,
+        /// Combatant name or `all` (living party members only).
+        who: String,
+        /// Short rest: spend this many Hit Dice (die + Con each).
+        #[arg(long)]
+        hd: Option<u32>,
+        /// Long rest: confirm each target ate and drank for 2014 exhaustion recovery.
+        #[arg(long)]
+        food_and_water: bool,
+    },
+
+    /// Persistent party state between encounters (`party-state.yaml` in the save).
+    ///
+    /// 存档启用成长协议后，本命令的写操作在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写目标文件；只读用法仍可用。没有协议文件的存档保持既有行为，不自动初始化。
+    Party {
+        #[command(subcommand)]
+        command: PartyCommand,
+    },
+
+    /// Wake dormant creatures matching a name, creature id or tag.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Activate { name: String },
+
+    /// Add new combatants to an encounter that already exists. Mid-fight
+    /// additions enter the initiative order by total (rolled per combatant,
+    /// or `--initiative`); one inserted at or before the current turn
+    /// position does not act in the running round. Added combatants join
+    /// awake, and the party side writes back to party-state as usual.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Add {
+        /// Creatures to add: `id[:count][@zone]` (repeatable). The zone
+        /// defaults to the encounter's party zone.
+        #[arg(long = "creature", value_name = "ID[:N][@ZONE]", required = true)]
+        creatures: Vec<String>,
+        /// Side for the new combatants, for example `party` or `enemy`
+        /// (default: each creature's own side).
+        #[arg(long, value_name = "SIDE")]
+        side: Option<String>,
+        /// Fixed initiative total for every added combatant (omit to roll
+        /// d20 + initiative bonus per combatant). Needs an initiative order;
+        /// before `init` the added combatants are simply added to the fight.
+        #[arg(long, value_name = "N")]
+        initiative: Option<i32>,
+    },
+
+    /// Inspect and validate campaign content without loading an encounter.
+    ///
+    /// 存档启用成长协议后，当 --out 指向已启用协议的存档内时，本命令的写操作在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写目标文件；只读用法与 pack --dry-run 仍可用；--out 在任何存档之外时按存档外写入允许。没有协议文件的存档保持既有行为，不自动初始化。
+    Content {
+        #[command(subcommand)]
+        command: ContentCommand,
+    },
+
+    /// Play an encounter once or run a Monte Carlo batch.
+    Simulate {
+        /// Build this encounter, like `new`.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["from_state", "state"])]
+        encounter: Option<String>,
+        /// Comma-separated party creature ids (used with --encounter).
+        #[arg(long, value_name = "A,B,C")]
+        party: Option<String>,
+        /// Continue from a saved state name or path.
+        #[arg(long = "from-state", value_name = "NAME", conflicts_with = "state")]
+        from_state: Option<PathBuf>,
+        /// Number of runs (1 = play-by-play).
+        #[arg(long, default_value_t = 1)]
+        runs: u32,
+        /// Round limit; a run that reaches it is a timeout.
+        #[arg(long = "max-rounds", default_value_t = 100)]
+        max_rounds: u32,
+        /// Worker threads for a Monte Carlo run (default: all cores).
+        #[arg(long)]
+        threads: Option<usize>,
+    },
+}
+
+#[derive(Debug, Subcommand, Serialize, Deserialize)]
+pub enum ContentCommand {
+    /// List loaded content items and their source files.
+    List {
+        #[arg(long, value_name = "KIND")]
+        kind: Option<String>,
+    },
+    /// Print one item as JSON, including its kind and source file.
+    Show { id: String },
+    /// Validate references, expressions and TODO notes.
+    Check,
+    /// List, show or verify loaded content packs.
+    ///
+    /// 存档启用成长协议后，当 --out 指向已启用协议的存档内时，本命令的写操作在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写目标文件；--dry-run 只读仍可用；--out 在任何存档之外时按存档外写入允许。没有协议文件的存档保持既有行为，不自动初始化。
+    Pack {
+        #[command(subcommand)]
+        command: PackCommand,
+    },
+    /// Extract the SRD rules prose that 5e-database does not carry.
+    ///
+    /// 存档启用成长协议后，当 --out 指向已启用协议的存档内时，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。--out 在任何存档之外时按存档外写入允许。没有协议文件的存档保持既有行为，不自动初始化。
+    ImportSrdProse {
+        /// Currently only `2024` has prose gaps.
+        #[arg(long, value_name = "EDITION")]
+        edition: String,
+        /// A pdf2md `index/` directory containing `manifest.json` and pages.
+        #[arg(long, value_name = "DIR")]
+        index: PathBuf,
+        /// Output directory for `<pack-id>.pack.json`.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+    },
+    /// Import SRD 5.1 / 5.2.1 JSON (5e-database) into content packs.
+    ///
+    /// 存档启用成长协议后，当 --out 指向已启用协议的存档内时，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。--out 在任何存档之外时按存档外写入允许。没有协议文件的存档保持既有行为，不自动初始化。
+    ImportSrdPack {
+        /// `2014` or `2024`.
+        #[arg(long, value_name = "EDITION")]
+        edition: String,
+        /// Directory holding `5e-SRD-*.json`.
+        #[arg(long, value_name = "DIR")]
+        src: PathBuf,
+        /// Output directory for `<pack-id>.pack.json`.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+    },
+    /// Convert SRD 5.1 JSON (5e-database) into library YAML.
+    ///
+    /// 存档启用成长协议后，当 --out 指向已启用协议的存档内时，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。--out 在任何存档之外时按存档外写入允许。没有协议文件的存档保持既有行为，不自动初始化。
+    ImportSrd {
+        /// `5e-SRD-Monsters.json`.
+        #[arg(long, value_name = "FILE")]
+        monsters: Option<PathBuf>,
+        /// `5e-SRD-Spells.json`.
+        #[arg(long, value_name = "FILE")]
+        spells: Option<PathBuf>,
+        /// Output directory (writes srd-monsters.yaml / srd-spells.yaml).
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Library dirs whose hand-made ids win (repeatable).
+        #[arg(long = "skip-ids-from", value_name = "DIR")]
+        skip_ids_from: Vec<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand, Serialize, Deserialize)]
+pub enum PackCommand {
+    /// List loaded packs and their metadata.
+    List,
+    /// Print one pack's metadata as JSON.
+    Show { id: String },
+    /// Verify loaded packs and run the content check.
+    Verify,
+    /// Build a full-book pack from a local pdf2md index.
+    ///
+    /// 存档启用成长协议后，当 --out 指向已启用协议的存档内时，本命令的写操作在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写目标文件；--dry-run 只读仍可用；--out 在任何存档之外时按存档外写入允许。没有协议文件的存档保持既有行为，不自动初始化。
+    Build {
+        /// `2014` or `2024`.
+        #[arg(long, value_name = "EDITION")]
+        edition: String,
+        /// `phb`, `dmg` or `mm`.
+        #[arg(long, value_name = "BOOK")]
+        book: String,
+        /// A pdf2md `index/` directory containing `manifest.json` and pages.
+        #[arg(long, value_name = "DIR")]
+        index: PathBuf,
+        /// Output directory for `<pack-id>.pack.json` (outside Git).
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Validate and report without writing any pack file.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Validate full packs and stage a release bundle with a manifest.
+    ///
+    /// 存档启用成长协议后，当 --out 指向已启用协议的存档内时，本命令的写操作在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写目标文件；--dry-run 只读仍可用；--out 在任何存档之外时按存档外写入允许。没有协议文件的存档保持既有行为，不自动初始化。
+    Release {
+        /// Directory holding locally built `*.pack.json` full packs.
+        #[arg(long, value_name = "DIR")]
+        packs: PathBuf,
+        /// Output directory for the packs and `full-packs-manifest.json`.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// Validate and print the manifest without writing files.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand, Serialize, Deserialize)]
+pub enum ConditionCommand {
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Add {
+        who: String,
+        condition: String,
+        #[arg(long, conflicts_with_all = ["minutes", "permanent", "until"])]
+        rounds: Option<u32>,
+        #[arg(long, conflicts_with_all = ["rounds", "permanent", "until"])]
+        minutes: Option<u32>,
+        #[arg(long, conflicts_with_all = ["rounds", "minutes", "until"])]
+        permanent: bool,
+        #[arg(long, value_enum, conflicts_with = "until_end_of_turn")]
+        until: Option<UntilArg>,
+        /// Backwards-compatible shorthand: ends at the named creature's next turn.
+        #[arg(long = "until-end-of-turn", value_name = "NAME")]
+        until_end_of_turn: Option<String>,
+        /// Creature whose next turn ends the condition (defaults to the target).
+        #[arg(long = "until-subject", value_name = "NAME")]
+        until_subject: Option<String>,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        linked: Option<String>,
+        /// Exhaustion level (1 through the ruleset maximum).
+        #[arg(long)]
+        level: Option<u32>,
+        /// Repeated save: `ABILITY:DC`, for example `wis:13`.
+        #[arg(long = "save-ends", value_name = "ABILITY:DC")]
+        save_ends: Option<String>,
+    },
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Remove { who: String, condition: String },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize, Deserialize)]
+pub enum LiquidAbilityArg {
+    Str,
+    Dex,
+}
+
+impl From<LiquidAbilityArg> for FallAbility {
+    fn from(value: LiquidAbilityArg) -> Self {
+        match value {
+            LiquidAbilityArg::Str => Self::Strength,
+            LiquidAbilityArg::Dex => Self::Dexterity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize, Deserialize)]
+pub enum UntilArg {
+    StartOfSourceNextTurn,
+    EndOfSourceNextTurn,
+    EndOfTargetNextTurn,
+}
+
+impl From<UntilArg> for crate::content::schema::DurationUntil {
+    fn from(value: UntilArg) -> Self {
+        match value {
+            UntilArg::StartOfSourceNextTurn => Self::StartOfSourceNextTurn,
+            UntilArg::EndOfSourceNextTurn => Self::EndOfSourceNextTurn,
+            UntilArg::EndOfTargetNextTurn => Self::EndOfTargetNextTurn,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize, Deserialize)]
+pub enum ShoveModeArg {
+    KnockDown,
+    Away,
+}
+
+impl From<ShoveModeArg> for ShoveMode {
+    fn from(value: ShoveModeArg) -> Self {
+        match value {
+            ShoveModeArg::KnockDown => Self::KnockDown,
+            ShoveModeArg::Away => Self::Away,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize, Deserialize)]
+pub enum ReadyTriggerArg {
+    Manual,
+    EnterReach,
+    Attacked,
+    Ability,
+    TurnStart,
+}
+
+impl From<ReadyTriggerArg> for ReadyTrigger {
+    fn from(value: ReadyTriggerArg) -> Self {
+        match value {
+            ReadyTriggerArg::Manual => Self::Manual,
+            ReadyTriggerArg::EnterReach => Self::EnterReach,
+            ReadyTriggerArg::Attacked => Self::Attacked,
+            ReadyTriggerArg::Ability => Self::Ability,
+            ReadyTriggerArg::TurnStart => Self::TurnStart,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand, Serialize, Deserialize)]
+pub enum PartyCommand {
+    /// Print current HP, resources and conditions of every party member.
+    Show,
+    /// Rest outside combat (living members of the manifest party).
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Rest {
+        #[arg(value_enum)]
+        kind: RestKindArg,
+        /// Party creature id or `all`.
+        who: String,
+        /// Short rest: spend this many Hit Dice.
+        #[arg(long)]
+        hd: Option<u32>,
+    },
+    /// Set a member's current HP (DM correction, healing outside combat).
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    SetHp { who: String, hp: i32 },
+    /// Copy the party from an encounter state into party-state.yaml.
+    ///
+    /// 存档启用成长协议后，本命令在写目标前取得 SAVE 锁；SAVE state 缺失、不可写、active 或 in_doubt 时以退出码 1 拒绝且不写任何目标文件。没有协议文件的存档保持既有行为，不自动初始化。
+    Sync {
+        #[arg(long = "from-state", value_name = "NAME")]
+        from_state: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize, Deserialize)]
+pub enum RestKindArg {
+    Short,
+    Long,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize, Deserialize)]
+pub enum ReactionAnswer {
+    Take,
+    Pass,
+}
+
+#[derive(Debug, Subcommand, Serialize, Deserialize)]
+pub enum LongCastCmd {
+    /// Show the encounter's attached long castings.
+    Status,
+    /// Spend the caster's action to continue for this round.
+    Continue { id: String },
+    /// Pay the recorded spell cost and confirm its manual effects.
+    Finish {
+        id: String,
+        #[arg(long)]
+        confirm_manual: bool,
+    },
+    /// Release concentration without paying the spell cost.
+    Interrupt { id: String },
+}
+
+#[derive(Debug, Subcommand, Serialize, Deserialize)]
+pub enum EncounterCmd {
+    /// Show the recorded status of the selected encounter.
+    Status,
+    /// Confirm that an unregistered encounter belongs to the current campaign and is open.
+    Register,
+    /// Close an encounter so its snapshot can no longer change the party.
+    Close {
+        #[arg(long)]
+        reason: String,
+        /// Confirm that an old encounter belongs to this campaign.
+        #[arg(long)]
+        confirm_legacy: bool,
+    },
+}
+
+impl From<RestKindArg> for RestKind {
+    fn from(kind: RestKindArg) -> Self {
+        match kind {
+            RestKindArg::Short => RestKind::Short,
+            RestKindArg::Long => RestKind::Long,
+        }
+    }
+}
+
+/// Transition gate (ADV-P1-1pre): the writer-registry row for this invocation.
+///
+/// The registry lives in the shared `advancement-lock` crate so both CLIs use
+/// one list; this match is exhaustive over `Command`, so a new command cannot
+/// be added without classifying it here.
+// Domain submodules. Public items are re-exported so the paths that existed on
+// the single-file module (`crate::cli::quick_yaml`, ...) keep working.
+mod content_cmd;
+mod game;
+mod locks;
+mod report;
+mod simulate;
+mod state_cmd;
+mod turn;
+
+pub use simulate::*;
+
+use content_cmd::*;
+use game::*;
+use locks::*;
+use report::*;
+use state_cmd::*;
+use turn::*;
+
+pub fn run() -> Result<()> {
+    // The clap command tree is large in debug builds and the Windows main
+    // thread has a 1 MiB stack. Parse and dispatch on a thread with headroom so
+    // small subcommands also start reliably on every platform.
+    let handle = std::thread::Builder::new()
+        .name("combat-sim-cli".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(run_cli)
+        .context("start combat-sim CLI thread")?;
+    match handle.join() {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+fn run_cli() -> Result<()> {
+    let cli = Cli::parse();
+    let mut observation = ReactionObservation {
+        enabled: playtest::enabled(),
+        save: None,
+        answer: false,
+        waiting: false,
+    };
+    let started = observation.enabled.then(std::time::Instant::now);
+    let result = run_game(cli, &mut observation);
+    if observation.answer || observation.waiting {
+        if let (Some(save), Some(started)) = (observation.save, started) {
+            let elapsed = started.elapsed();
+            if let Some(root) = gate::play_root_for_save(&save) {
+                playtest::observe(
+                    &root,
+                    Stage::Reaction,
+                    playtest::classify(&result, observation.waiting),
+                    playtest::ruleset_for_save(&save),
+                    elapsed,
+                );
+            }
+        }
+    }
+    result
+}

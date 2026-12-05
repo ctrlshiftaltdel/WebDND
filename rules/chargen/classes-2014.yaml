@@ -1,0 +1,1244 @@
+# SRD 5.1 (2014) class progression, CC-BY-4.0. Feature names plus short summaries in our own words.
+# features: [level, name, summary]. asi: levels with Ability Score Improvement.
+# resources: by_level (20 values, index = level-1) or formula (level|5*level|prof|<ability>), from = first level.
+# v1.6 spell lists (TASK-0123): spells = base class list, id → level (0 = cantrip;
+# generated from upstream 5e-database 2014 spells[].classes, 2026-10-28, SRD spells only);
+# ritual = none|known|prepared|book (2014 class-level ritual casting); subclasses.spells
+# carry grants per docs/SPELLCASTING.md §3.9 (always_prepared / class_list / any_class).
+ruleset: "2014"
+classes:
+  barbarian:
+    caster: none
+    weapons: [simple, martial]
+    features:
+      - [1, Rage, 附赠动作进入狂暴：力量攻击伤害加值、钝击/穿刺/挥砍抗性、力量检定与豁免优势]
+      - [1, Unarmored Defense, 无甲时 AC = 10 + 敏捷 + 体质]
+      - [2, Reckless Attack, 本回合首次攻击可获优势，代价是敌人攻击你也有优势]
+      - [2, Danger Sense, 看得见的敏捷豁免（陷阱、法术等）优势]
+      - [3, Primal Path, 选择子职]
+      - [5, Extra Attack, 攻击动作可攻击两次]
+      - [5, Fast Movement, 不穿重甲时速度 +10 尺]
+      - [7, Feral Instinct, 先攻优势；狂暴后可在突袭轮行动]
+      - [9, Brutal Critical, 重击时额外掷一枚武器伤害骰（13 级 2 枚、17 级 3 枚）]
+      - [11, Relentless Rage, 狂暴中降到 0 HP 时体质豁免成功则留 1 HP]
+      - [15, Persistent Rage, 狂暴只在昏迷或主动结束时提前结束]
+      - [18, Indomitable Might, 力量检定结果低于力量值时按力量值计]
+      - [20, Primal Champion, 力量与体质 +4（上限 24）]
+    resources:
+      - {id: rage, name: Rage, recharge: long, by_level: [2,2,3,3,3,4,4,4,4,4,4,5,5,5,5,5,6,6,6,99], notes: "伤害加值 +2（9 级 +3，16 级 +4）；20 级无限"}
+    subclasses:
+      berserker:
+        name: Path of the Berserker
+        features:
+          - [3, Frenzy, 狂暴时可狂乱：每回合附赠动作近战攻击，结束后力竭 1 级]
+          - [6, Mindless Rage, 狂暴中免疫魅惑与恐慌]
+          - [10, Intimidating Presence, 动作恐吓一名生物（感知豁免）]
+          - [14, Retaliation, 被 5 尺内生物伤害时可用反应近战反击]
+  bard:
+    # 基础职业法术表（只收 SRD 法术），生成自上游 5e-database
+    # 2014 spells[].classes（2026-10-28，TASK-0123）.
+    spells:
+      animal-friendship: 1
+      animal-messenger: 2
+      animate-objects: 5
+      arcane-sword: 7
+      awaken: 5
+      bane: 1
+      bestow-curse: 3
+      blindness-deafness: 2
+      calm-emotions: 2
+      charm-person: 1
+      clairvoyance: 3
+      comprehend-languages: 1
+      compulsion: 4
+      confusion: 4
+      cure-wounds: 1
+      dancing-lights: 0
+      detect-magic: 1
+      detect-thoughts: 2
+      dimension-door: 4
+      disguise-self: 1
+      dispel-magic: 3
+      dominate-monster: 8
+      dominate-person: 5
+      dream: 5
+      enhance-ability: 2
+      enthrall: 2
+      etherealness: 7
+      eyebite: 6
+      fear: 3
+      feather-fall: 1
+      feeblemind: 8
+      find-the-path: 6
+      forcecage: 7
+      foresight: 9
+      freedom-of-movement: 4
+      geas: 5
+      glibness: 8
+      glyph-of-warding: 3
+      greater-invisibility: 4
+      greater-restoration: 5
+      guards-and-wards: 6
+      hallucinatory-terrain: 4
+      healing-word: 1
+      heat-metal: 2
+      heroism: 1
+      hideous-laughter: 1
+      hold-monster: 5
+      hold-person: 2
+      hypnotic-pattern: 3
+      identify: 1
+      illusory-script: 1
+      invisibility: 2
+      irresistible-dance: 6
+      knock: 2
+      legend-lore: 5
+      lesser-restoration: 2
+      light: 0
+      locate-animals-or-plants: 2
+      locate-creature: 4
+      locate-object: 2
+      longstrider: 1
+      mage-hand: 0
+      magic-mouth: 2
+      magnificent-mansion: 7
+      major-image: 3
+      mass-cure-wounds: 5
+      mass-suggestion: 6
+      mending: 0
+      message: 0
+      mind-blank: 8
+      minor-illusion: 0
+      mirage-arcane: 7
+      mislead: 5
+      modify-memory: 5
+      nondetection: 3
+      planar-binding: 5
+      plant-growth: 3
+      polymorph: 4
+      power-word-kill: 9
+      power-word-stun: 8
+      prestidigitation: 0
+      programmed-illusion: 6
+      project-image: 7
+      raise-dead: 5
+      regenerate: 7
+      resurrection: 7
+      scrying: 5
+      see-invisibility: 2
+      seeming: 5
+      sending: 3
+      shatter: 2
+      silence: 2
+      silent-image: 1
+      sleep: 1
+      speak-with-animals: 1
+      speak-with-dead: 3
+      speak-with-plants: 3
+      stinking-cloud: 3
+      suggestion: 2
+      symbol: 7
+      teleport: 7
+      teleportation-circle: 5
+      thunderwave: 1
+      tiny-hut: 3
+      tongues: 3
+      true-polymorph: 9
+      true-seeing: 6
+      true-strike: 0
+      unseen-servant: 1
+      vicious-mockery: 0
+      zone-of-truth: 2
+    # 2014 仪式资格按职业（2024 走 edition 级 rules.spellcasting.ritual）。
+    ritual: known
+    # Magical Secrets（职业特性）。
+    features_grants:
+      # 10/14/18 级各 2 个，计入已知（docs/SPELLCASTING.md §3.9）。
+      - {grant: any_class, from_level: 10, count: 2, counts: true}
+      - {grant: any_class, from_level: 14, count: 2, counts: true}
+      - {grant: any_class, from_level: 18, count: 2, counts: true}
+    caster: full
+    weapons: [simple, hand-crossbow, longsword, rapier, shortsword]
+    cantrips: [2,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4]
+    known: [4,5,6,7,8,9,10,11,12,14,15,15,16,18,19,19,20,22,22,22]
+    features:
+      - [1, Spellcasting, 魅力施法，已知法术]
+      - [1, Bardic Inspiration, 附赠动作给盟友一颗激励骰，可加到检定、攻击或豁免]
+      - [2, Jack of All Trades, 未熟练的属性检定加一半熟练]
+      - [2, Song of Rest, 短休时盟友额外恢复 1d6 HP（随等级提升）]
+      - [3, Bard College, 选择子职]
+      - [3, Expertise, 两项熟练技能加倍熟练（10 级再两项）]
+      - [5, Font of Inspiration, 吟游激励改为短休恢复]
+      - [6, Countercharm, 动作演奏，附近盟友对恐慌与魅惑豁免优势]
+      - [10, Magical Secrets, 从任意职业法术表学两个法术（14、18 级再学）]
+      - [20, Superior Inspiration, 投先攻时若无激励次数则恢复 1 次]
+    resources:
+      - {id: bardic-inspiration, name: Bardic Inspiration, recharge: long, formula: cha, notes: "d6（5 级 d8，10 级 d10，15 级 d12）；5 级起短休恢复", short_from: 5}
+    subclasses:
+      lore:
+        # 2014 附加魔法奥秘：6 级从任意职业学 2 个，不计入已知（docs/SPELLCASTING.md §3.9）。
+        spells:
+          - {grant: any_class, from_level: 6, count: 2, counts: false}
+        name: College of Lore
+        features:
+          - [3, Bonus Proficiencies, 额外三项技能熟练]
+          - [3, Cutting Words, 反应消耗激励骰，减去敌人的攻击、检定或伤害]
+          - [6, Additional Magical Secrets, 从任意职业学两个法术]
+          - [14, Peerless Skill, 自己的属性检定可用激励骰]
+  cleric:
+    # 基础职业法术表（只收 SRD 法术），生成自上游 5e-database
+    # 2014 spells[].classes（2026-10-28，TASK-0123）.
+    spells:
+      aid: 2
+      animate-dead: 3
+      antimagic-field: 8
+      arcane-eye: 4
+      astral-projection: 9
+      augury: 2
+      bane: 1
+      banishment: 4
+      beacon-of-hope: 3
+      bestow-curse: 3
+      blade-barrier: 6
+      bless: 1
+      blindness-deafness: 2
+      calm-emotions: 2
+      clairvoyance: 3
+      command: 1
+      commune: 5
+      conjure-celestial: 7
+      contagion: 5
+      continual-flame: 2
+      control-water: 4
+      control-weather: 8
+      create-food-and-water: 3
+      create-or-destroy-water: 1
+      create-undead: 6
+      cure-wounds: 1
+      daylight: 3
+      death-ward: 4
+      detect-evil-and-good: 1
+      detect-magic: 1
+      detect-poison-and-disease: 1
+      dispel-evil-and-good: 5
+      dispel-magic: 3
+      divine-word: 7
+      earthquake: 8
+      enhance-ability: 2
+      etherealness: 7
+      find-the-path: 6
+      find-traps: 2
+      fire-storm: 7
+      flame-strike: 5
+      forbiddance: 6
+      freedom-of-movement: 4
+      gate: 9
+      geas: 5
+      gentle-repose: 2
+      glyph-of-warding: 3
+      greater-restoration: 5
+      guardian-of-faith: 4
+      guidance: 0
+      guiding-bolt: 1
+      hallow: 5
+      harm: 6
+      heal: 6
+      healing-word: 1
+      heroes-feast: 6
+      hold-person: 2
+      holy-aura: 8
+      inflict-wounds: 1
+      insect-plague: 5
+      legend-lore: 5
+      lesser-restoration: 2
+      light: 0
+      locate-creature: 4
+      locate-object: 2
+      magic-circle: 3
+      mass-cure-wounds: 5
+      mass-heal: 9
+      mass-healing-word: 3
+      meld-into-stone: 3
+      mending: 0
+      planar-ally: 6
+      planar-binding: 5
+      plane-shift: 7
+      prayer-of-healing: 2
+      protection-from-energy: 3
+      protection-from-evil-and-good: 1
+      protection-from-poison: 2
+      purify-food-and-drink: 1
+      raise-dead: 5
+      regenerate: 7
+      remove-curse: 3
+      resistance: 0
+      resurrection: 7
+      revivify: 3
+      sacred-flame: 0
+      sanctuary: 1
+      scrying: 5
+      sending: 3
+      shield-of-faith: 1
+      silence: 2
+      spare-the-dying: 0
+      speak-with-dead: 3
+      spirit-guardians: 3
+      spiritual-weapon: 2
+      stone-shape: 4
+      symbol: 7
+      thaumaturgy: 0
+      tongues: 3
+      true-resurrection: 9
+      true-seeing: 6
+      warding-bond: 2
+      water-walk: 3
+      word-of-recall: 6
+      zone-of-truth: 2
+    # 2014 仪式资格按职业（2024 走 edition 级 rules.spellcasting.ritual）。
+    ritual: prepared
+    caster: full
+    weapons: [simple]
+    cantrips: [3,3,3,4,4,4,4,4,4,5,5,5,5,5,5,5,5,5,5,5]
+    prepared: wis+level
+    subclass_level: 1
+    features:
+      - [1, Spellcasting, 感知施法，每次长休准备法术]
+      - [1, Divine Domain, 选择子职（1 级）]
+      - [2, Channel Divinity, 引导神力：驱散亡灵及领域效果]
+      - [5, Destroy Undead, 驱散时低 CR 亡灵直接被摧毁]
+      - [10, Divine Intervention, 祈求神祇介入，成功率按等级]
+      - [20, Divine Intervention Improvement, 神祇介入自动成功]
+    resources:
+      - {id: channel-divinity, name: Channel Divinity, recharge: short, from: 2, by_level: [0,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,3,3,3]}
+    subclasses:
+      life:
+        # 2014 生命领域法术（始终准备；SRD 文本）。5e-database 子职 pack 的 data.spells。
+        spells:
+          - {id: bless, level: 1, grant: always_prepared, from_level: 1}
+          - {id: cure-wounds, level: 1, grant: always_prepared, from_level: 1}
+          - {id: lesser-restoration, level: 2, grant: always_prepared, from_level: 3}
+          - {id: spiritual-weapon, level: 2, grant: always_prepared, from_level: 3}
+          - {id: beacon-of-hope, level: 3, grant: always_prepared, from_level: 5}
+          - {id: revivify, level: 3, grant: always_prepared, from_level: 5}
+          - {id: death-ward, level: 4, grant: always_prepared, from_level: 7}
+          - {id: mass-cure-wounds, level: 5, grant: always_prepared, from_level: 9}
+          - {id: raise-dead, level: 5, grant: always_prepared, from_level: 9}
+        name: Life Domain
+        armor_proficiency: [heavy]
+        features:
+          - [1, Bonus Proficiency, 重甲熟练]
+          - [1, Disciple of Life, 治疗法术额外恢复 2 + 法术环级]
+          - [2, "Channel Divinity: Preserve Life", 引导神力分配治疗，最多到各自一半上限]
+          - [6, Blessed Healer, 为他人治疗时自己也恢复]
+          - [8, Divine Strike, 每回合一次武器命中额外光耀伤害]
+          - [17, Supreme Healing, 治疗骰取最大值]
+  druid:
+    # 基础职业法术表（只收 SRD 法术），生成自上游 5e-database
+    # 2014 spells[].classes（2026-10-28，TASK-0123）.
+    spells:
+      animal-friendship: 1
+      animal-messenger: 2
+      animal-shapes: 8
+      antilife-shell: 5
+      antipathy-sympathy: 8
+      awaken: 5
+      barkskin: 2
+      blight: 4
+      call-lightning: 3
+      charm-person: 1
+      commune-with-nature: 5
+      confusion: 4
+      conjure-animals: 3
+      conjure-elemental: 5
+      conjure-fey: 6
+      conjure-minor-elementals: 4
+      conjure-woodland-beings: 4
+      contagion: 5
+      control-water: 4
+      control-weather: 8
+      create-food-and-water: 3
+      create-or-destroy-water: 1
+      cure-wounds: 1
+      darkvision: 2
+      daylight: 3
+      detect-magic: 1
+      detect-poison-and-disease: 1
+      dispel-magic: 3
+      divination: 4
+      dominate-beast: 4
+      druidcraft: 0
+      earthquake: 8
+      enhance-ability: 2
+      entangle: 1
+      faerie-fire: 1
+      feeblemind: 8
+      find-the-path: 6
+      find-traps: 2
+      fire-storm: 7
+      flame-blade: 2
+      flaming-sphere: 2
+      fog-cloud: 1
+      foresight: 9
+      freedom-of-movement: 4
+      geas: 5
+      giant-insect: 4
+      goodberry: 1
+      greater-restoration: 5
+      guidance: 0
+      gust-of-wind: 2
+      hallucinatory-terrain: 4
+      heal: 6
+      healing-word: 1
+      heat-metal: 2
+      heroes-feast: 6
+      hold-person: 2
+      ice-storm: 4
+      insect-plague: 5
+      jump: 1
+      lesser-restoration: 2
+      locate-animals-or-plants: 2
+      locate-creature: 4
+      locate-object: 2
+      longstrider: 1
+      mass-cure-wounds: 5
+      mending: 0
+      mirage-arcane: 7
+      moonbeam: 2
+      move-earth: 6
+      pass-without-trace: 2
+      planar-binding: 5
+      plane-shift: 7
+      plant-growth: 3
+      poison-spray: 0
+      polymorph: 4
+      produce-flame: 0
+      protection-from-energy: 3
+      protection-from-poison: 2
+      purify-food-and-drink: 1
+      regenerate: 7
+      reincarnate: 5
+      resistance: 0
+      reverse-gravity: 7
+      scrying: 5
+      shapechange: 9
+      shillelagh: 0
+      sleet-storm: 3
+      speak-with-animals: 1
+      speak-with-plants: 3
+      spike-growth: 2
+      stone-shape: 4
+      stoneskin: 4
+      storm-of-vengeance: 9
+      sunbeam: 6
+      sunburst: 8
+      thunderwave: 1
+      transport-via-plants: 6
+      tree-stride: 5
+      true-resurrection: 9
+      wall-of-fire: 4
+      wall-of-stone: 5
+      wall-of-thorns: 6
+      water-breathing: 3
+      water-walk: 3
+      wind-walk: 6
+      wind-wall: 3
+    # 2014 仪式资格按职业（2024 走 edition 级 rules.spellcasting.ritual）。
+    ritual: prepared
+    caster: full
+    weapons: [club, dagger, dart, javelin, mace, quarterstaff, scimitar, sickle, sling, spear]
+    cantrips: [2,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4]
+    prepared: wis+level
+    subclass_level: 2
+    features:
+      - [1, Druidic, 德鲁伊秘语]
+      - [1, Spellcasting, 感知施法，每次长休准备法术]
+      - [2, Wild Shape, 动作变成见过的野兽（CR 与形态受等级限制）]
+      - [2, Druid Circle, 选择子职]
+      - [18, Timeless Body, 衰老极慢]
+      - [18, Beast Spells, 野兽形态下可施法]
+      - [20, Archdruid, 荒野变形无限次]
+    resources:
+      - {id: wild-shape, name: Wild Shape, recharge: short, from: 2, by_level: [0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,99]}
+    subclasses:
+      land:
+        # 2014 土地圈法术（始终准备，按地形；SRD 文本）。
+        spells:
+          - {id: hold-person, level: 2, grant: always_prepared, from_level: 3, terrain: arctic}
+          - {id: spike-growth, level: 2, grant: always_prepared, from_level: 3, terrain: arctic}
+          - {id: sleet-storm, level: 3, grant: always_prepared, from_level: 5, terrain: arctic}
+          - {id: slow, level: 3, grant: always_prepared, from_level: 5, terrain: arctic}
+          - {id: freedom-of-movement, level: 4, grant: always_prepared, from_level: 7, terrain: arctic}
+          - {id: ice-storm, level: 4, grant: always_prepared, from_level: 7, terrain: arctic}
+          - {id: commune-with-nature, level: 5, grant: always_prepared, from_level: 9, terrain: arctic}
+          - {id: cone-of-cold, level: 5, grant: always_prepared, from_level: 9, terrain: arctic}
+          - {id: mirror-image, level: 2, grant: always_prepared, from_level: 3, terrain: coast}
+          - {id: misty-step, level: 2, grant: always_prepared, from_level: 3, terrain: coast}
+          - {id: water-breathing, level: 3, grant: always_prepared, from_level: 5, terrain: coast}
+          - {id: water-walk, level: 3, grant: always_prepared, from_level: 5, terrain: coast}
+          - {id: control-water, level: 4, grant: always_prepared, from_level: 7, terrain: coast}
+          - {id: freedom-of-movement, level: 4, grant: always_prepared, from_level: 7, terrain: coast}
+          - {id: conjure-elemental, level: 5, grant: always_prepared, from_level: 9, terrain: coast}
+          - {id: scrying, level: 5, grant: always_prepared, from_level: 9, terrain: coast}
+          - {id: blur, level: 2, grant: always_prepared, from_level: 3, terrain: desert}
+          - {id: silence, level: 2, grant: always_prepared, from_level: 3, terrain: desert}
+          - {id: create-food-and-water, level: 3, grant: always_prepared, from_level: 5, terrain: desert}
+          - {id: protection-from-energy, level: 3, grant: always_prepared, from_level: 5, terrain: desert}
+          - {id: blight, level: 4, grant: always_prepared, from_level: 7, terrain: desert}
+          - {id: hallucinatory-terrain, level: 4, grant: always_prepared, from_level: 7, terrain: desert}
+          - {id: insect-plague, level: 5, grant: always_prepared, from_level: 9, terrain: desert}
+          - {id: wall-of-stone, level: 5, grant: always_prepared, from_level: 9, terrain: desert}
+          - {id: barkskin, level: 2, grant: always_prepared, from_level: 3, terrain: forest}
+          - {id: spider-climb, level: 2, grant: always_prepared, from_level: 3, terrain: forest}
+          - {id: call-lightning, level: 3, grant: always_prepared, from_level: 5, terrain: forest}
+          - {id: plant-growth, level: 3, grant: always_prepared, from_level: 5, terrain: forest}
+          - {id: divination, level: 4, grant: always_prepared, from_level: 7, terrain: forest}
+          - {id: freedom-of-movement, level: 4, grant: always_prepared, from_level: 7, terrain: forest}
+          - {id: commune-with-nature, level: 5, grant: always_prepared, from_level: 9, terrain: forest}
+          - {id: tree-stride, level: 5, grant: always_prepared, from_level: 9, terrain: forest}
+          - {id: invisibility, level: 2, grant: always_prepared, from_level: 3, terrain: grassland}
+          - {id: pass-without-trace, level: 2, grant: always_prepared, from_level: 3, terrain: grassland}
+          - {id: daylight, level: 3, grant: always_prepared, from_level: 5, terrain: grassland}
+          - {id: haste, level: 3, grant: always_prepared, from_level: 5, terrain: grassland}
+          - {id: divination, level: 4, grant: always_prepared, from_level: 7, terrain: grassland}
+          - {id: freedom-of-movement, level: 4, grant: always_prepared, from_level: 7, terrain: grassland}
+          - {id: dream, level: 5, grant: always_prepared, from_level: 9, terrain: grassland}
+          - {id: insect-plague, level: 5, grant: always_prepared, from_level: 9, terrain: grassland}
+          - {id: spider-climb, level: 2, grant: always_prepared, from_level: 3, terrain: mountain}
+          - {id: spike-growth, level: 2, grant: always_prepared, from_level: 3, terrain: mountain}
+          - {id: lightning-bolt, level: 3, grant: always_prepared, from_level: 5, terrain: mountain}
+          - {id: meld-into-stone, level: 3, grant: always_prepared, from_level: 5, terrain: mountain}
+          - {id: stone-shape, level: 4, grant: always_prepared, from_level: 7, terrain: mountain}
+          - {id: stoneskin, level: 4, grant: always_prepared, from_level: 7, terrain: mountain}
+          - {id: passwall, level: 5, grant: always_prepared, from_level: 9, terrain: mountain}
+          - {id: wall-of-stone, level: 5, grant: always_prepared, from_level: 9, terrain: mountain}
+          - {id: acid-arrow, level: 2, grant: always_prepared, from_level: 3, terrain: swamp}
+          - {id: darkness, level: 2, grant: always_prepared, from_level: 3, terrain: swamp}
+          - {id: water-walk, level: 3, grant: always_prepared, from_level: 5, terrain: swamp}
+          - {id: stinking-cloud, level: 3, grant: always_prepared, from_level: 5, terrain: swamp}
+          - {id: freedom-of-movement, level: 4, grant: always_prepared, from_level: 7, terrain: swamp}
+          - {id: locate-creature, level: 4, grant: always_prepared, from_level: 7, terrain: swamp}
+          - {id: insect-plague, level: 5, grant: always_prepared, from_level: 9, terrain: swamp}
+          - {id: scrying, level: 5, grant: always_prepared, from_level: 9, terrain: swamp}
+        name: Circle of the Land
+        features:
+          - [2, Bonus Cantrip, 额外一个德鲁伊戏法]
+          - [2, Natural Recovery, 短休恢复法术位（总环数 ≤ 等级一半），每长休一次]
+          - [3, Circle Spells, 按所选地形获得常备法术]
+          - [6, "Land's Stride", 非魔法困难地形不减速]
+          - [10, "Nature's Ward", 免疫毒与疾病，对元素与妖精魅惑/恐慌免疫]
+          - [14, "Nature's Sanctuary", 野兽与植物攻击你前需感知豁免]
+  fighter:
+    caster: none
+    weapons: [simple, martial]
+    asi: [4,6,8,12,14,16,19]
+    features:
+      - [1, Fighting Style, 选择一种战斗风格]
+      - [1, Second Wind, 附赠动作恢复 1d10 + 等级 HP]
+      - [2, Action Surge, 本回合额外一个动作]
+      - [3, Martial Archetype, 选择子职]
+      - [5, Extra Attack, 攻击动作攻击两次（11 级三次，20 级四次）]
+      - [9, Indomitable, 重骰一次失败的豁免]
+    resources:
+      - {id: second-wind, name: Second Wind, recharge: short, by_level: [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+      - {id: action-surge, name: Action Surge, recharge: short, from: 2, by_level: [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2]}
+      - {id: indomitable, name: Indomitable, recharge: long, from: 9, by_level: [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3]}
+    subclasses:
+      champion:
+        name: Champion
+        features:
+          - [3, Improved Critical, 19–20 重击]
+          - [7, Remarkable Athlete, 未熟练的力量/敏捷/体质检定加一半熟练]
+          - [10, Additional Fighting Style, 第二种战斗风格]
+          - [15, Superior Critical, 18–20 重击]
+          - [18, Survivor, HP 不足一半时每回合恢复 5 + 体质]
+  monk:
+    caster: none
+    weapons: [simple, shortsword]
+    martial_arts: [4,4,4,4,6,6,6,6,6,6,8,8,8,8,8,8,10,10,10,10]
+    features:
+      - [1, Unarmored Defense, 无甲无盾时 AC = 10 + 敏捷 + 感知]
+      - [1, Martial Arts, 武僧武器与徒手可用敏捷，武术骰，附赠动作徒手攻击]
+      - [2, Ki, 气点：疾风连击、坚强防御、疾步如风]
+      - [2, Unarmored Movement, 无甲速度提升]
+      - [3, Monastic Tradition, 选择子职]
+      - [3, Deflect Missiles, 反应减免远程武器伤害，可回掷]
+      - [4, Slow Fall, 反应减少坠落伤害]
+      - [5, Extra Attack, 攻击动作攻击两次]
+      - [5, Stunning Strike, 命中后花 1 气，目标体质豁免否则震慑]
+      - [6, Ki-Empowered Strikes, 徒手攻击视为魔法]
+      - [7, Evasion, 敏捷豁免成功无伤、失败减半]
+      - [7, Stillness of Mind, 动作结束自身魅惑或恐慌]
+      - [10, Purity of Body, 免疫疾病与毒]
+      - [13, Tongue of the Sun and Moon, 理解所有语言]
+      - [14, Diamond Soul, 所有豁免熟练，花 1 气重骰]
+      - [15, Timeless Body, 不再衰老，不需饮食]
+      - [18, Empty Body, 花气隐形并获得抗性]
+      - [20, Perfect Self, 投先攻时无气则恢复 4 点]
+    resources:
+      - {id: ki, name: Ki, recharge: short, from: 2, formula: level, notes: "豁免 DC = 8 + 熟练 + 感知"}
+    subclasses:
+      open-hand:
+        name: Way of the Open Hand
+        features:
+          - [3, Open Hand Technique, 疾风连击命中可附加击倒/推开/禁反应]
+          - [6, Wholeness of Body, 动作恢复 3 × 等级 HP，每长休一次]
+          - [11, Tranquility, 长休后获得庇护所效果]
+          - [17, Quivering Palm, 震颤掌：之后可令目标体质豁免，失败降到 0 HP]
+  paladin:
+    # 基础职业法术表（只收 SRD 法术），生成自上游 5e-database
+    # 2014 spells[].classes（2026-10-28，TASK-0123）.
+    spells:
+      aid: 2
+      banishment: 4
+      bless: 1
+      branding-smite: 2
+      command: 1
+      create-food-and-water: 3
+      cure-wounds: 1
+      daylight: 3
+      death-ward: 4
+      detect-evil-and-good: 1
+      detect-magic: 1
+      detect-poison-and-disease: 1
+      dispel-evil-and-good: 5
+      dispel-magic: 3
+      divine-favor: 1
+      find-steed: 2
+      geas: 5
+      heroism: 1
+      lesser-restoration: 2
+      locate-creature: 4
+      locate-object: 2
+      magic-circle: 3
+      magic-weapon: 2
+      protection-from-evil-and-good: 1
+      protection-from-poison: 2
+      purify-food-and-drink: 1
+      raise-dead: 5
+      remove-curse: 3
+      revivify: 3
+      shield-of-faith: 1
+      zone-of-truth: 2
+    # 2014 仪式资格按职业（2024 走 edition 级 rules.spellcasting.ritual）。
+    ritual: none
+    caster: half
+    weapons: [simple, martial]
+    prepared: cha+half
+    features:
+      - [1, Divine Sense, 感知附近天界、邪魔、亡灵]
+      - [1, Lay on Hands, 圣疗池（5 × 等级 HP），也可治疗疾病与毒]
+      - [2, Fighting Style, 选择一种战斗风格]
+      - [2, Spellcasting, 魅力施法（半施法者）]
+      - [2, Divine Smite, 近战命中时消耗法术位附加光耀伤害]
+      - [3, Divine Health, 免疫疾病]
+      - [3, Sacred Oath, 选择子职]
+      - [5, Extra Attack, 攻击动作攻击两次]
+      - [6, Aura of Protection, 10 尺内盟友豁免加你的魅力调整值（18 级 30 尺）]
+      - [10, Aura of Courage, 光环内盟友不会恐慌]
+      - [11, Improved Divine Smite, 近战武器命中额外 1d8 光耀]
+      - [14, Cleansing Touch, 动作结束法术效果，次数 = 魅力调整值]
+    resources:
+      - {id: lay-on-hands, name: Lay on Hands, recharge: long, formula: 5*level, notes: 治疗池（HP）}
+      - {id: divine-sense, name: Divine Sense, recharge: long, formula: 1+cha}
+      - {id: channel-divinity, name: Channel Divinity, recharge: short, from: 3, by_level: [0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}
+    subclasses:
+      devotion:
+        # 2014 奉献圣誓法术（始终准备；SRD 文本）。
+        spells:
+          - {id: protection-from-evil-and-good, level: 1, grant: always_prepared, from_level: 3}
+          - {id: sanctuary, level: 1, grant: always_prepared, from_level: 3}
+          - {id: lesser-restoration, level: 2, grant: always_prepared, from_level: 5}
+          - {id: zone-of-truth, level: 2, grant: always_prepared, from_level: 5}
+          - {id: beacon-of-hope, level: 3, grant: always_prepared, from_level: 9}
+          - {id: dispel-magic, level: 3, grant: always_prepared, from_level: 9}
+          - {id: freedom-of-movement, level: 4, grant: always_prepared, from_level: 13}
+          - {id: guardian-of-faith, level: 4, grant: always_prepared, from_level: 13}
+          - {id: commune, level: 5, grant: always_prepared, from_level: 17}
+          - {id: flame-strike, level: 5, grant: always_prepared, from_level: 17}
+        name: Oath of Devotion
+        features:
+          - [3, "Channel Divinity: Sacred Weapon", 武器攻击加魅力调整值并发光]
+          - [3, "Channel Divinity: Turn the Unholy", 驱散邪魔与亡灵]
+          - [7, Aura of Devotion, 光环内不会被魅惑]
+          - [15, Purity of Spirit, 常驻防护善恶效果]
+          - [20, Holy Nimbus, 圣光：灼烧敌人、豁免优势]
+  ranger:
+    # 基础职业法术表（只收 SRD 法术），生成自上游 5e-database
+    # 2014 spells[].classes（2026-10-28，TASK-0123）.
+    spells:
+      alarm: 1
+      animal-friendship: 1
+      animal-messenger: 2
+      barkskin: 2
+      commune-with-nature: 5
+      conjure-animals: 3
+      conjure-woodland-beings: 4
+      cure-wounds: 1
+      darkvision: 2
+      daylight: 3
+      detect-magic: 1
+      detect-poison-and-disease: 1
+      find-traps: 2
+      fog-cloud: 1
+      freedom-of-movement: 4
+      goodberry: 1
+      hunters-mark: 1
+      jump: 1
+      lesser-restoration: 2
+      locate-animals-or-plants: 2
+      locate-creature: 4
+      locate-object: 2
+      longstrider: 1
+      nondetection: 3
+      pass-without-trace: 2
+      plant-growth: 3
+      protection-from-energy: 3
+      protection-from-poison: 2
+      silence: 2
+      speak-with-animals: 1
+      speak-with-plants: 3
+      spike-growth: 2
+      stoneskin: 4
+      tree-stride: 5
+      water-breathing: 3
+      water-walk: 3
+      wind-wall: 3
+    # 2014 仪式资格按职业（2024 走 edition 级 rules.spellcasting.ritual）。
+    ritual: none
+    caster: half
+    weapons: [simple, martial]
+    known: [0,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11]
+    features:
+      - [1, Favored Enemy, 选择宿敌类型：追踪与回忆知识优势]
+      - [1, Natural Explorer, 选择偏好地形：旅行与探索加成]
+      - [2, Fighting Style, 选择一种战斗风格]
+      - [2, Spellcasting, 感知施法（半施法者，已知法术）]
+      - [3, Ranger Archetype, 选择子职]
+      - [3, Primeval Awareness, 花法术位感知附近特定生物类型]
+      - [5, Extra Attack, 攻击动作攻击两次]
+      - [8, "Land's Stride", 非魔法困难地形不减速]
+      - [10, Hide in Plain Sight, 伪装后静止时隐匿加值]
+      - [14, Vanish, 附赠动作躲藏，不可被非魔法追踪]
+      - [18, Feral Senses, 感知看不见的生物]
+      - [20, Foe Slayer, 每回合一次对宿敌攻击或伤害加感知调整值]
+    subclasses:
+      hunter:
+        name: Hunter
+        features:
+          - [3, "Hunter's Prey", 选择巨人杀手/群体破坏者/猎杀巨物之一]
+          - [7, Defensive Tactics, 选择一种防御技巧]
+          - [11, Multiattack, 齐射或旋风斩]
+          - [15, "Superior Hunter's Defense", 选择一种高级防御]
+  rogue:
+    caster: none
+    weapons: [simple, hand-crossbow, longsword, rapier, shortsword]
+    asi: [4,8,10,12,16,19]
+    features:
+      - [1, Expertise, 两项技能加倍熟练（6 级再两项）]
+      - [1, Sneak Attack, 每回合一次，有优势或盟友相邻时灵巧/远程武器追加伤害]
+      - [1, "Thieves' Cant", 盗贼黑话]
+      - [2, Cunning Action, 附赠动作疾走、撤离或躲藏]
+      - [3, Roguish Archetype, 选择子职]
+      - [5, Uncanny Dodge, 反应把一次攻击伤害减半]
+      - [7, Evasion, 敏捷豁免成功无伤、失败减半]
+      - [11, Reliable Talent, 熟练检定 d20 低于 10 按 10 计]
+      - [14, Blindsense, 感知 10 尺内隐形或藏匿的生物]
+      - [15, Slippery Mind, 感知豁免熟练]
+      - [18, Elusive, 未失能时攻击你不能有优势]
+      - [20, Stroke of Luck, 未命中改为命中或检定按 20 计，每短休一次]
+    subclasses:
+      thief:
+        name: Thief
+        features:
+          - [3, Fast Hands, 巧手动作可用附赠动作完成]
+          - [3, Second-Story Work, 攀爬不减速，跳远加敏捷]
+          - [9, Supreme Sneak, 半速移动时隐匿优势]
+          - [13, Use Magic Device, 无视魔法物品的职业/种族/等级要求]
+          - [17, "Thief's Reflexes", 第一轮获得两个回合]
+  sorcerer:
+    # 基础职业法术表（只收 SRD 法术），生成自上游 5e-database
+    # 2014 spells[].classes（2026-10-28，TASK-0123）.
+    spells:
+      acid-splash: 0
+      alter-self: 2
+      animate-objects: 5
+      banishment: 4
+      blight: 4
+      blindness-deafness: 2
+      blink: 3
+      blur: 2
+      burning-hands: 1
+      chain-lightning: 6
+      charm-person: 1
+      chill-touch: 0
+      circle-of-death: 6
+      clairvoyance: 3
+      cloudkill: 5
+      color-spray: 1
+      comprehend-languages: 1
+      cone-of-cold: 5
+      confusion: 4
+      counterspell: 3
+      creation: 5
+      dancing-lights: 0
+      darkness: 2
+      darkvision: 2
+      daylight: 3
+      delayed-blast-fireball: 7
+      detect-magic: 1
+      detect-thoughts: 2
+      dimension-door: 4
+      disguise-self: 1
+      disintegrate: 6
+      dispel-magic: 3
+      dominate-beast: 4
+      dominate-monster: 8
+      dominate-person: 5
+      earthquake: 8
+      enhance-ability: 2
+      enlarge-reduce: 2
+      etherealness: 7
+      expeditious-retreat: 1
+      eyebite: 6
+      false-life: 1
+      fear: 3
+      feather-fall: 1
+      finger-of-death: 7
+      fire-bolt: 0
+      fire-storm: 7
+      fireball: 3
+      fly: 3
+      fog-cloud: 1
+      gaseous-form: 3
+      gate: 9
+      globe-of-invulnerability: 6
+      greater-invisibility: 4
+      gust-of-wind: 2
+      haste: 3
+      hold-monster: 5
+      hold-person: 2
+      hypnotic-pattern: 3
+      ice-storm: 4
+      incendiary-cloud: 8
+      insect-plague: 5
+      invisibility: 2
+      jump: 1
+      knock: 2
+      levitate: 2
+      light: 0
+      lightning-bolt: 3
+      mage-armor: 1
+      mage-hand: 0
+      magic-missile: 1
+      major-image: 3
+      mass-suggestion: 6
+      mending: 0
+      message: 0
+      meteor-swarm: 9
+      minor-illusion: 0
+      mirror-image: 2
+      misty-step: 2
+      move-earth: 6
+      plane-shift: 7
+      poison-spray: 0
+      polymorph: 4
+      power-word-kill: 9
+      power-word-stun: 8
+      prestidigitation: 0
+      prismatic-spray: 7
+      protection-from-energy: 3
+      ray-of-frost: 0
+      reverse-gravity: 7
+      scorching-ray: 2
+      see-invisibility: 2
+      seeming: 5
+      shatter: 2
+      shield: 1
+      shocking-grasp: 0
+      silent-image: 1
+      sleep: 1
+      sleet-storm: 3
+      slow: 3
+      spider-climb: 2
+      stinking-cloud: 3
+      stoneskin: 4
+      suggestion: 2
+      sunbeam: 6
+      sunburst: 8
+      telekinesis: 5
+      teleport: 7
+      teleportation-circle: 5
+      thunderwave: 1
+      time-stop: 9
+      tongues: 3
+      true-seeing: 6
+      true-strike: 0
+      wall-of-fire: 4
+      wall-of-stone: 5
+      water-breathing: 3
+      water-walk: 3
+      web: 2
+      wish: 9
+    # 2014 仪式资格按职业（2024 走 edition 级 rules.spellcasting.ritual）。
+    ritual: none
+    caster: full
+    weapons: [dagger, dart, sling, quarterstaff, light-crossbow]
+    cantrips: [4,4,4,5,5,5,5,5,5,6,6,6,6,6,6,6,6,6,6,6]
+    known: [2,3,4,5,6,7,8,9,10,11,12,12,13,13,14,14,15,15,15,15]
+    subclass_level: 1
+    features:
+      - [1, Spellcasting, 魅力施法，已知法术]
+      - [1, Sorcerous Origin, 选择子职（1 级）]
+      - [2, Font of Magic, 术法点：与法术位互换]
+      - [3, Metamagic, 选择两种超魔（10、17 级再加）]
+      - [20, Sorcerous Restoration, 短休恢复 4 术法点]
+    resources:
+      - {id: sorcery-points, name: Sorcery Points, recharge: long, from: 2, formula: level}
+    subclasses:
+      draconic:
+        name: Draconic Bloodline
+        features:
+          - [1, Dragon Ancestor, 选择龙种，与龙交涉加倍熟练]
+          - [1, Draconic Resilience, HP 每级 +1；无甲 AC = 13 + 敏捷]
+          - [6, Elemental Affinity, 对应伤害类型法术加魅力，可花点获得抗性]
+          - [14, Dragon Wings, 长出龙翼获得飞行速度]
+          - [18, Draconic Presence, 花 5 点发出畏惧或敬畏光环]
+  warlock:
+    # 基础职业法术表（只收 SRD 法术），生成自上游 5e-database
+    # 2014 spells[].classes（2026-10-28，TASK-0123）.
+    spells:
+      astral-projection: 9
+      banishment: 4
+      blight: 4
+      charm-person: 1
+      chill-touch: 0
+      circle-of-death: 6
+      comprehend-languages: 1
+      conjure-fey: 6
+      contact-other-plane: 5
+      counterspell: 3
+      create-undead: 6
+      darkness: 2
+      demiplane: 8
+      dimension-door: 4
+      dispel-magic: 3
+      dominate-monster: 8
+      dream: 5
+      eldritch-blast: 0
+      enthrall: 2
+      etherealness: 7
+      expeditious-retreat: 1
+      eyebite: 6
+      fear: 3
+      feeblemind: 8
+      finger-of-death: 7
+      flesh-to-stone: 6
+      fly: 3
+      forcecage: 7
+      foresight: 9
+      gaseous-form: 3
+      glibness: 8
+      hallucinatory-terrain: 4
+      hellish-rebuke: 1
+      hold-monster: 5
+      hold-person: 2
+      hypnotic-pattern: 3
+      illusory-script: 1
+      imprisonment: 9
+      invisibility: 2
+      mage-hand: 0
+      magic-circle: 3
+      major-image: 3
+      mass-suggestion: 6
+      minor-illusion: 0
+      mirror-image: 2
+      misty-step: 2
+      plane-shift: 7
+      poison-spray: 0
+      power-word-kill: 9
+      power-word-stun: 8
+      prestidigitation: 0
+      protection-from-evil-and-good: 1
+      ray-of-enfeeblement: 2
+      remove-curse: 3
+      scrying: 5
+      shatter: 2
+      spider-climb: 2
+      suggestion: 2
+      tongues: 3
+      true-polymorph: 9
+      true-seeing: 6
+      true-strike: 0
+      unseen-servant: 1
+      vampiric-touch: 3
+    # 2014 仪式资格按职业（2024 走 edition 级 rules.spellcasting.ritual）。
+    ritual: none
+    # Mystic Arcanum：11/13/15/17 级解锁 arcanum-6..9（长休各 1 次）。
+    arcanum: true
+    caster: pact
+    weapons: [simple]
+    cantrips: [2,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4]
+    known: [2,3,4,5,6,7,8,9,10,10,11,11,12,12,13,13,14,14,15,15]
+    subclass_level: 1
+    features:
+      - [1, Otherworldly Patron, 选择子职（1 级）]
+      - [1, Pact Magic, 魅力施法，契约法术位短休恢复]
+      - [2, Eldritch Invocations, 选择魔能祈唤（数量随等级增加）]
+      - [3, Pact Boon, 选择契约恩赐]
+      - [11, Mystic Arcanum, 每长休施放一次高环法术（6 环；13/15/17 级 7/8/9 环）]
+      - [20, Eldritch Master, 花 1 分钟恢复全部契约法术位，每长休一次]
+    subclasses:
+      fiend:
+        # 2014 邪魔扩表（加入术士列表的可选项，不自动已知；SRD 文本）。
+        spells:
+          - {id: burning-hands, level: 1, grant: class_list, from_level: 1}
+          - {id: command, level: 1, grant: class_list, from_level: 1}
+          - {id: blindness-deafness, level: 2, grant: class_list, from_level: 3}
+          - {id: scorching-ray, level: 2, grant: class_list, from_level: 3}
+          - {id: fireball, level: 3, grant: class_list, from_level: 5}
+          - {id: stinking-cloud, level: 3, grant: class_list, from_level: 5}
+          - {id: fire-shield, level: 4, grant: class_list, from_level: 7}
+          - {id: wall-of-fire, level: 4, grant: class_list, from_level: 7}
+          - {id: flame-strike, level: 5, grant: class_list, from_level: 9}
+          - {id: hallow, level: 5, grant: class_list, from_level: 9}
+        name: The Fiend
+        features:
+          - [1, "Dark One's Blessing", 敌对生物降到 0 HP 时获得临时 HP（魅力 + 等级）]
+          - [6, "Dark One's Own Luck", 检定或豁免加 d10，每短休一次]
+          - [10, Fiendish Resilience, 短休后选择一种伤害类型获得抗性]
+          - [14, Hurl Through Hell, 命中后把目标扔进下层位面，每长休一次]
+  wizard:
+    # 基础职业法术表（只收 SRD 法术），生成自上游 5e-database
+    # 2014 spells[].classes（2026-10-28，TASK-0123）.
+    spells:
+      acid-arrow: 2
+      acid-splash: 0
+      alarm: 1
+      alter-self: 2
+      animate-dead: 3
+      animate-objects: 5
+      antimagic-field: 8
+      antipathy-sympathy: 8
+      arcane-eye: 4
+      arcane-hand: 5
+      arcane-lock: 2
+      arcane-sword: 7
+      arcanists-magic-aura: 2
+      astral-projection: 9
+      banishment: 4
+      bestow-curse: 3
+      black-tentacles: 4
+      blight: 4
+      blindness-deafness: 2
+      blink: 3
+      blur: 2
+      burning-hands: 1
+      chain-lightning: 6
+      charm-person: 1
+      chill-touch: 0
+      circle-of-death: 6
+      clairvoyance: 3
+      clone: 8
+      cloudkill: 5
+      color-spray: 1
+      comprehend-languages: 1
+      cone-of-cold: 5
+      confusion: 4
+      conjure-elemental: 5
+      conjure-minor-elementals: 4
+      contact-other-plane: 5
+      contingency: 6
+      continual-flame: 2
+      control-water: 4
+      control-weather: 8
+      counterspell: 3
+      create-undead: 6
+      creation: 5
+      dancing-lights: 0
+      darkness: 2
+      darkvision: 2
+      delayed-blast-fireball: 7
+      demiplane: 8
+      detect-magic: 1
+      detect-thoughts: 2
+      dimension-door: 4
+      disguise-self: 1
+      disintegrate: 6
+      dispel-magic: 3
+      dominate-monster: 8
+      dominate-person: 5
+      dream: 5
+      enlarge-reduce: 2
+      etherealness: 7
+      expeditious-retreat: 1
+      eyebite: 6
+      fabricate: 4
+      faithful-hound: 4
+      false-life: 1
+      fear: 3
+      feather-fall: 1
+      feeblemind: 8
+      find-familiar: 1
+      finger-of-death: 7
+      fire-bolt: 0
+      fire-shield: 4
+      fireball: 3
+      flaming-sphere: 2
+      flesh-to-stone: 6
+      floating-disk: 1
+      fly: 3
+      fog-cloud: 1
+      forcecage: 7
+      foresight: 9
+      freezing-sphere: 6
+      gaseous-form: 3
+      gate: 9
+      geas: 5
+      gentle-repose: 2
+      globe-of-invulnerability: 6
+      glyph-of-warding: 3
+      grease: 1
+      greater-invisibility: 4
+      guards-and-wards: 6
+      gust-of-wind: 2
+      hallucinatory-terrain: 4
+      haste: 3
+      hideous-laughter: 1
+      hold-monster: 5
+      hold-person: 2
+      hypnotic-pattern: 3
+      ice-storm: 4
+      identify: 1
+      illusory-script: 1
+      imprisonment: 9
+      incendiary-cloud: 8
+      instant-summons: 6
+      invisibility: 2
+      irresistible-dance: 6
+      jump: 1
+      knock: 2
+      legend-lore: 5
+      levitate: 2
+      light: 0
+      lightning-bolt: 3
+      locate-creature: 4
+      locate-object: 2
+      longstrider: 1
+      mage-armor: 1
+      mage-hand: 0
+      magic-circle: 3
+      magic-jar: 6
+      magic-missile: 1
+      magic-mouth: 2
+      magic-weapon: 2
+      magnificent-mansion: 7
+      major-image: 3
+      mass-suggestion: 6
+      maze: 8
+      mending: 0
+      message: 0
+      meteor-swarm: 9
+      mind-blank: 8
+      minor-illusion: 0
+      mirage-arcane: 7
+      mirror-image: 2
+      mislead: 5
+      misty-step: 2
+      modify-memory: 5
+      move-earth: 6
+      nondetection: 3
+      passwall: 5
+      phantasmal-killer: 4
+      phantom-steed: 3
+      planar-binding: 5
+      plane-shift: 7
+      poison-spray: 0
+      polymorph: 4
+      power-word-kill: 9
+      power-word-stun: 8
+      prestidigitation: 0
+      prismatic-spray: 7
+      prismatic-wall: 9
+      private-sanctum: 4
+      programmed-illusion: 6
+      project-image: 7
+      protection-from-energy: 3
+      protection-from-evil-and-good: 1
+      ray-of-enfeeblement: 2
+      ray-of-frost: 0
+      remove-curse: 3
+      resilient-sphere: 4
+      reverse-gravity: 7
+      rope-trick: 2
+      scorching-ray: 2
+      scrying: 5
+      secret-chest: 4
+      see-invisibility: 2
+      seeming: 5
+      sending: 3
+      sequester: 7
+      shapechange: 9
+      shatter: 2
+      shield: 1
+      shocking-grasp: 0
+      silent-image: 1
+      simulacrum: 7
+      sleep: 1
+      sleet-storm: 3
+      slow: 3
+      spider-climb: 2
+      stinking-cloud: 3
+      stone-shape: 4
+      stoneskin: 4
+      suggestion: 2
+      sunbeam: 6
+      sunburst: 8
+      symbol: 7
+      telekinesis: 5
+      telepathic-bond: 5
+      teleport: 7
+      teleportation-circle: 5
+      thunderwave: 1
+      time-stop: 9
+      tiny-hut: 3
+      tongues: 3
+      true-polymorph: 9
+      true-seeing: 6
+      true-strike: 0
+      unseen-servant: 1
+      vampiric-touch: 3
+      wall-of-fire: 4
+      wall-of-force: 5
+      wall-of-ice: 6
+      wall-of-stone: 5
+      water-breathing: 3
+      web: 2
+      weird: 9
+      wish: 9
+    # 2014 仪式资格按职业（2024 走 edition 级 rules.spellcasting.ritual）。
+    ritual: book
+    book: true
+    # 抄书成本（SRD：每法术环级 2 小时 + 50 gp）。
+    scribe: {hours_per_level: 2, cost_gp_per_level: 50}
+    caster: full
+    weapons: [dagger, dart, sling, quarterstaff, light-crossbow]
+    cantrips: [3,3,3,4,4,4,4,4,4,5,5,5,5,5,5,5,5,5,5,5]
+    prepared: int+level
+    subclass_level: 2
+    features:
+      - [1, Spellcasting, 智力施法，法术书，每长休准备法术]
+      - [1, Arcane Recovery, 短休恢复法术位（总环数 ≤ 等级一半向上取整），每天一次]
+      - [2, Arcane Tradition, 选择子职]
+      - [18, Spell Mastery, 选一个 1 环与一个 2 环法术随意施放]
+      - [20, Signature Spells, 两个 3 环法术各可免费施放一次/短休]
+    resources:
+      - {id: arcane-recovery, name: Arcane Recovery, recharge: long, by_level: [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1], notes: "恢复环数总和 ≤ 等级/2 向上取整，单个不超过 5 环"}
+    subclasses:
+      evocation:
+        name: School of Evocation
+        features:
+          - [2, Evocation Savant, 抄写塑能法术费用减半]
+          - [2, Sculpt Spells, 塑能法术可让若干盟友自动成功且不受伤]
+          - [6, Potent Cantrip, 豁免成功的戏法仍造成一半伤害]
+          - [10, Empowered Evocation, 塑能法术伤害加智力调整值]
+          - [14, Overchannel, 低环法术伤害取最大值，重复使用会伤自己]

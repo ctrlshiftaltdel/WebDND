@@ -1,0 +1,13 @@
+[package]
+name = "advancement-lock"
+version.workspace = true
+edition.workspace = true
+description = "Shared TalkDND advancement control files, transition gate, and SAVE lock"
+license.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

@@ -1,0 +1,29 @@
+# Cargo Workspace for WebDND (independent mobile-first AI-DM Web RPG).
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/advancement-lock",
+    "crates/combat-sim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+advancement-lock = { path = "crates/advancement-lock" }
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+rand = "0.9"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+sha2 = "0.10"
+
+# WebDND hosts a long-running Web server and must NOT use `panic = "abort"`.
+[profile.release]
+panic = "unwind"

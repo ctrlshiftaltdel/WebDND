@@ -1,0 +1,26 @@
+# Build & package outputs
+target/
+node_modules/
+dist/
+
+# Runtime databases & local state
+*.db
+*.db-wal
+*.db-shm
+*.state.json
+
+# Secrets & local environment
+.env
+.local/
+
+# Copyrighted books & personal saves (never commit)
+*.pdf
+**/dm-secrets.md
+books/
+saves/
+
+# Python caches & virtualenvs
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
