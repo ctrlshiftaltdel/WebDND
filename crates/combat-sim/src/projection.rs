@@ -4,22 +4,35 @@
 //! - Only `controlled_combatants` contribute perception (uncontrolled PCs,
 //!   NPCs, and other party members are NEVER merged).
 //! - Every grid cell and ToTM zone is classified as [`KnowledgeState::Visible`],
-//!   [`KnowledgeState::ExploredUnseen`], or [`KnowledgeState::Unexplored`].
-//! - Unidentified non-controlled combatants use anonymous tokens and
-//!   appearance descriptions without reading `identified.yaml`.
+//!   [`KnowledgeState::ExploredUnseen`], or [`KnowledgeState::Unexplored`] using
+//!   the engine's light, obscurement, cover, door, and sense rules.
+//! - Public tokens (`obj-*`, `zone-*`) are assigned strictly within the visible
+//!   set so adding, removing, or reordering hidden entities never shifts tokens.
+//! - Movement reachability, paths, and AoE previews are computed strictly over
+//!   the player's projected map (current visible view overlaid on historical
+//!   static memory), so unseen off-screen door or edge changes cannot leak.
+//! - Available actions reflect turn ownership, pending reaction windows,
+//!   incapacitation, action economy, and remaining resources.
 //! - Projection never mutates `EncounterState` or `PlayerObservationMemory`;
 //!   newly observed static snapshots are returned in [`PlayerObservationDelta`]
 //!   so the server can commit them explicitly.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::content::schema::{Cover, Light, Obscurement, ZoneTag};
-use crate::engine::{can_see, locates_by_tremorsense, parse_senses, Visibility};
+use crate::content::schema::{Activation, Cover, Light, Obscurement, ZoneTag};
+use crate::engine::{
+    can_see, effective_light_at, is_incapacitated, locates_by_tremorsense, obscurement_at,
+    parse_senses, Visibility,
+};
 use crate::memory::{CombatEvent, PendingContinuationState, PublicReactionNotice};
 use crate::player::generic_appearance;
-use crate::space::{AreaShape, Position, Space, SpaceView};
+use crate::space::{
+    area_cells, AreaShape, AreaSpecV1, CellPos, Facing, Footprint, Position, Space, SpaceView,
+    SpatialPose, SpatialProfile,
+};
 use crate::state::{CombatantState, EncounterState, ZoneOrigin};
 
 /// Three-state player knowledge classification for map tiles and zones.
@@ -132,7 +145,7 @@ pub struct PreviewRequest {
     pub move_budget_ft: Option<i32>,
     /// Destination for path preview.
     pub path_to: Option<Position>,
-    /// Center + radius (feet) for AoE preview.
+    /// Shape + origin + size (+ optional facing/width) for AoE preview.
     pub aoe: Option<AoePreviewQuery>,
 }
 
@@ -141,6 +154,8 @@ pub struct AoePreviewQuery {
     pub shape: AreaShape,
     pub origin: Position,
     pub radius_ft: i32,
+    pub facing: Option<Facing>,
+    pub width_ft: Option<i32>,
 }
 
 /// Inputs for building a player-facing projection (zero file I/O).
@@ -285,6 +300,8 @@ pub struct ProjectedPreviews {
     pub aoe_affected: Vec<Position>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aoe_targets: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aoe_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,9 +378,12 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
 
     let mut visible_cell_set = BTreeSet::new();
     let mut visible_zone_set = BTreeSet::new();
+    let mut grid_dims: Option<(i32, i32)> = None;
+
     let mode = match state.space() {
         Some(SpaceView::Grid(grid_space)) => {
             let grid = grid_space.map();
+            grid_dims = Some((grid.width, grid.height));
             for y in 0..grid.height {
                 for x in 0..grid.width {
                     if observers
@@ -386,10 +406,20 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                         if door_locked {
                             continue;
                         }
-                        if edge.a == *obs_zone {
-                            visible_zone_set.insert(edge.b.clone());
+                        let candidate = if edge.a == *obs_zone {
+                            Some(&edge.b)
                         } else if !edge.one_way && edge.b == *obs_zone {
-                            visible_zone_set.insert(edge.a.clone());
+                            Some(&edge.a)
+                        } else {
+                            None
+                        };
+                        if let Some(target_zone) = candidate {
+                            let target_pos = Position::Zone {
+                                zone: target_zone.clone(),
+                            };
+                            if can_observer_see_position(state, obs, &target_pos, edge.distance) {
+                                visible_zone_set.insert(target_zone.clone());
+                            }
                         }
                     }
                 }
@@ -489,7 +519,7 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
         });
     }
 
-    // Also mask removed/unseen combatant names in events so event text cannot leak them.
+    // Mask unseen combatant names too so event text cannot leak them.
     for c in &state.combatants {
         if !is_controlled(c) && !name_replacements.iter().any(|(real, _)| real == &c.name) {
             let (masked, unidentified) =
@@ -499,7 +529,7 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
             }
         }
     }
-    name_replacements.sort_by_key(|(real, _)| std::cmp::Reverse(real.chars().count()));
+    name_replacements.sort_by_key(|(real, _)| Reverse(real.chars().count()));
 
     let active_turn = if state.round > 0 {
         state.initiative.get(state.turn).and_then(|&idx| {
@@ -518,12 +548,15 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
     let mut cells_out = Vec::new();
     let mut zones_out = Vec::new();
     let mut edges_out = Vec::new();
+    let mut object_token_map: BTreeMap<usize, String> = BTreeMap::new();
+    let mut next_object_token = 1usize;
+    let mut active_zone_token_map: BTreeMap<usize, String> = BTreeMap::new();
+    let mut next_zone_token = 1usize;
+
     match state.space() {
         Some(SpaceView::Grid(grid_space)) => {
             let scene = state.scene.as_deref();
             let grid = grid_space.map();
-            let scene_light = scene.and_then(|s| s.light).unwrap_or(Light::Bright);
-            let scene_obscured = scene.and_then(|s| s.obscured).unwrap_or(Obscurement::None);
 
             for y in 0..grid.height {
                 for x in 0..grid.width {
@@ -545,8 +578,9 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                         if input.last_observed.cells.get(&(x, y)) != Some(&snap) {
                             delta.observed_cells.push(snap);
                         }
+                        let cell_pos = Position::Cell { x, y };
                         let cell_zone = grid.zone_at(x, y);
-                        let objects = scene
+                        let mut objects: Vec<(usize, String)> = scene
                             .map(|s| {
                                 s.objects
                                     .iter()
@@ -554,21 +588,47 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                                     .filter(|(_, obj)| {
                                         cell_zone.as_deref() == Some(obj.zone.as_str())
                                     })
-                                    .map(|(oi, obj)| ProjectedObject {
-                                        token: format!("obj-{}", oi + 1),
-                                        display_name: obj
-                                            .name
-                                            .clone()
-                                            .unwrap_or_else(|| "object".to_string()),
+                                    .map(|(oi, obj)| {
+                                        (
+                                            oi,
+                                            obj.name
+                                                .clone()
+                                                .unwrap_or_else(|| "object".to_string()),
+                                        )
                                     })
                                     .collect()
                             })
                             .unwrap_or_default();
+                        // Sort by public display name so reordering hidden or same-cell objects
+                        // never changes public tokens.
+                        objects.sort_by(|a, b| a.1.cmp(&b.1));
+                        let projected_objects = objects
+                            .into_iter()
+                            .map(|(oi, display_name)| {
+                                let token = object_token_map
+                                    .entry(oi)
+                                    .or_insert_with(|| {
+                                        let t = format!("obj-{next_object_token}");
+                                        next_object_token += 1;
+                                        t
+                                    })
+                                    .clone();
+                                ProjectedObject {
+                                    token,
+                                    display_name,
+                                }
+                            })
+                            .collect();
+
                         let active_zones = visible_zones_at_position(
                             state,
-                            &Position::Cell { x, y },
+                            &cell_pos,
                             &name_replacements,
+                            &mut active_zone_token_map,
+                            &mut next_zone_token,
                         );
+                        let light = effective_light_at(state, &cell_pos);
+                        let obscured = obscurement_at(state, &cell_pos);
                         cells_out.push(ProjectedCell {
                             x,
                             y,
@@ -577,9 +637,9 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                             difficult: Some(difficult),
                             cover: Some(cover),
                             elevation_ft: Some(elevation_ft),
-                            light: Some(light_name(scene_light).to_string()),
-                            obscured: Some(obscurement_name(scene_obscured).to_string()),
-                            objects,
+                            light: Some(light_name(light).to_string()),
+                            obscured: Some(obscurement_name(obscured).to_string()),
+                            objects: projected_objects,
                             active_zones,
                         });
                     } else if let Some(prev) = input.last_observed.cells.get(&(x, y)) {
@@ -632,43 +692,54 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                         if input.last_observed.zones.get(&zone.id) != Some(&snap) {
                             delta.observed_zones.push(snap);
                         }
-                        let objects = scene
+                        let mut objects: Vec<(usize, String)> = scene
                             .objects
                             .iter()
                             .enumerate()
                             .filter(|(_, obj)| obj.zone == zone.id)
-                            .map(|(oi, obj)| ProjectedObject {
-                                token: format!("obj-{}", oi + 1),
-                                display_name: obj
-                                    .name
-                                    .clone()
-                                    .unwrap_or_else(|| "object".to_string()),
+                            .map(|(oi, obj)| {
+                                (oi, obj.name.clone().unwrap_or_else(|| "object".to_string()))
                             })
                             .collect();
+                        objects.sort_by(|a, b| a.1.cmp(&b.1));
+                        let projected_objects = objects
+                            .into_iter()
+                            .map(|(oi, display_name)| {
+                                let token = object_token_map
+                                    .entry(oi)
+                                    .or_insert_with(|| {
+                                        let t = format!("obj-{next_object_token}");
+                                        next_object_token += 1;
+                                        t
+                                    })
+                                    .clone();
+                                ProjectedObject {
+                                    token,
+                                    display_name,
+                                }
+                            })
+                            .collect();
+                        let zone_pos = Position::Zone {
+                            zone: zone.id.clone(),
+                        };
                         let active_zones = visible_zones_at_position(
                             state,
-                            &Position::Zone {
-                                zone: zone.id.clone(),
-                            },
+                            &zone_pos,
                             &name_replacements,
+                            &mut active_zone_token_map,
+                            &mut next_zone_token,
                         );
+                        let light = effective_light_at(state, &zone_pos);
+                        let obscured = obscurement_at(state, &zone_pos);
                         zones_out.push(ProjectedZone {
                             id: zone.id.clone(),
                             knowledge: KnowledgeState::Visible,
                             display_name: Some(display_name),
                             cover: Some(cover),
                             elevation_ft: Some(elevation_ft),
-                            light: Some(
-                                light_name(zone.light.or(scene.light).unwrap_or(Light::Bright))
-                                    .to_string(),
-                            ),
-                            obscured: Some(
-                                obscurement_name(
-                                    zone.obscured.or(scene.obscured).unwrap_or_default(),
-                                )
-                                .to_string(),
-                            ),
-                            objects,
+                            light: Some(light_name(light).to_string()),
+                            obscured: Some(obscurement_name(obscured).to_string()),
+                            objects: projected_objects,
                             active_zones,
                         });
                     } else if let Some(prev) = input.last_observed.zones.get(&zone.id) {
@@ -687,9 +758,39 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                     // Unexplored ToTM zones are omitted so internal topology and IDs never leak.
                 }
 
+                // Preserve ExploredUnseen zones from memory even if removed off-screen.
+                let emitted_zone_ids: BTreeSet<String> =
+                    zones_out.iter().map(|z| z.id.clone()).collect();
+                for (zone_id, prev) in &input.last_observed.zones {
+                    if !emitted_zone_ids.contains(zone_id) {
+                        zones_out.push(ProjectedZone {
+                            id: prev.id.clone(),
+                            knowledge: KnowledgeState::ExploredUnseen,
+                            display_name: Some(prev.display_name.clone()),
+                            cover: Some(prev.cover.clone()),
+                            elevation_ft: Some(prev.elevation_ft),
+                            light: None,
+                            obscured: None,
+                            objects: Vec::new(),
+                            active_zones: Vec::new(),
+                        });
+                    }
+                }
+
+                // 1. Live edges where at least one endpoint is currently visible and
+                //    both endpoints are known (visible or previously observed).
+                let mut emitted_edges: BTreeSet<(String, String)> = BTreeSet::new();
                 for edge in &scene.edges {
                     let a_vis = visible_zone_set.contains(&edge.a);
                     let b_vis = visible_zone_set.contains(&edge.b);
+                    if !(a_vis || b_vis) {
+                        continue;
+                    }
+                    let a_known = a_vis || input.last_observed.zones.contains_key(&edge.a);
+                    let b_known = b_vis || input.last_observed.zones.contains_key(&edge.b);
+                    if !a_known || !b_known {
+                        continue;
+                    }
                     let door_state = edge.door.as_ref().map(|d| {
                         if d.locked {
                             ProjectedDoorState::Locked
@@ -697,53 +798,48 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                             ProjectedDoorState::Open
                         }
                     });
-                    if a_vis || b_vis {
-                        // Do not leak a closed door's far endpoint if neither previously observed nor visible.
-                        let b_known = b_vis || input.last_observed.zones.contains_key(&edge.b);
-                        let a_known = a_vis || input.last_observed.zones.contains_key(&edge.a);
-                        if !a_known || !b_known {
-                            continue;
-                        }
-                        let snap = ObservedEdgeSnapshot {
-                            a: edge.a.clone(),
-                            b: edge.b.clone(),
-                            distance_ft: edge.distance,
-                            difficult: edge.difficult,
-                            one_way: edge.one_way,
-                            door_state,
-                        };
-                        if input
-                            .last_observed
-                            .edges
-                            .get(&(edge.a.clone(), edge.b.clone()))
-                            != Some(&snap)
-                        {
-                            delta.observed_edges.push(snap);
-                        }
-                        edges_out.push(ProjectedEdge {
-                            a: edge.a.clone(),
-                            b: edge.b.clone(),
-                            distance_ft: edge.distance,
-                            difficult: edge.difficult,
-                            one_way: edge.one_way,
-                            door_state,
-                            knowledge: KnowledgeState::Visible,
-                        });
-                    } else if let Some(prev) = input
-                        .last_observed
-                        .edges
-                        .get(&(edge.a.clone(), edge.b.clone()))
-                    {
-                        edges_out.push(ProjectedEdge {
-                            a: prev.a.clone(),
-                            b: prev.b.clone(),
-                            distance_ft: prev.distance_ft,
-                            difficult: prev.difficult,
-                            one_way: prev.one_way,
-                            door_state: prev.door_state,
-                            knowledge: KnowledgeState::ExploredUnseen,
-                        });
+                    let snap = ObservedEdgeSnapshot {
+                        a: edge.a.clone(),
+                        b: edge.b.clone(),
+                        distance_ft: edge.distance,
+                        difficult: edge.difficult,
+                        one_way: edge.one_way,
+                        door_state,
+                    };
+                    let key = (edge.a.clone(), edge.b.clone());
+                    if input.last_observed.edges.get(&key) != Some(&snap) {
+                        delta.observed_edges.push(snap);
                     }
+                    emitted_edges.insert(key);
+                    edges_out.push(ProjectedEdge {
+                        a: edge.a.clone(),
+                        b: edge.b.clone(),
+                        distance_ft: edge.distance,
+                        difficult: edge.difficult,
+                        one_way: edge.one_way,
+                        door_state,
+                        knowledge: KnowledgeState::Visible,
+                    });
+                }
+
+                // 2. Previously observed edges whose endpoints are BOTH currently unseen
+                //    must be served strictly from `last_observed.edges`, so off-screen
+                //    edge deletions or door changes never leak before re-observation.
+                for (key, prev) in &input.last_observed.edges {
+                    let a_vis = visible_zone_set.contains(&prev.a);
+                    let b_vis = visible_zone_set.contains(&prev.b);
+                    if a_vis || b_vis || emitted_edges.contains(key) {
+                        continue;
+                    }
+                    edges_out.push(ProjectedEdge {
+                        a: prev.a.clone(),
+                        b: prev.b.clone(),
+                        distance_ft: prev.distance_ft,
+                        difficult: prev.difficult,
+                        one_way: prev.one_way,
+                        door_state: prev.door_state,
+                        knowledge: KnowledgeState::ExploredUnseen,
+                    });
                 }
             }
         }
@@ -757,38 +853,18 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
         }
     });
 
-    let mut available_actions = Vec::new();
-    for &idx in &observers {
-        let c = &state.combatants[idx];
-        if let Some(attacks) = &c.creature.attacks {
-            for atk in attacks {
-                available_actions.push(ProjectedAction {
-                    actor: c.name.clone(),
-                    id: atk.id.clone(),
-                    kind: "attack".to_string(),
-                });
-            }
-        }
-        if let Some(actions) = &c.creature.actions {
-            for act in actions {
-                available_actions.push(ProjectedAction {
-                    actor: c.name.clone(),
-                    id: act.id().to_string(),
-                    kind: "ability".to_string(),
-                });
-            }
-        }
-    }
+    let available_actions = compute_available_actions(state, &observers, input.pending);
 
     let previews = input.preview.map(|req| {
         build_previews(
             state,
             mode,
-            &visible_cell_set,
-            &visible_zone_set,
+            grid_dims,
+            &cells_out,
+            &zones_out,
+            &edges_out,
             &visible_indices,
             &token_by_idx,
-            input.last_observed,
             &controlled_lower,
             req,
         )
@@ -818,6 +894,72 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
     }
 }
 
+/// Shared perception check for a position (used for both grid cells and ToTM zones).
+fn can_observer_see_position(
+    state: &EncounterState,
+    observer: usize,
+    target_pos: &Position,
+    distance_ft: i32,
+) -> bool {
+    let obs_pos = state.combatants[observer].position_ref();
+    if obs_pos.as_ref() == target_pos {
+        return true;
+    }
+    let senses = parse_senses(state.combatants[observer].creature.senses.as_deref());
+    let in_range = |r: Option<i32>| r.is_some_and(|range| range > 0 && distance_ft <= range);
+
+    if in_range(senses.blindsight) {
+        return true;
+    }
+
+    let light = effective_light_at(state, target_pos);
+    let obs_heavy = obscurement_at(state, obs_pos.as_ref()) == Obscurement::Heavy;
+    let target_obs = obscurement_at(state, target_pos);
+
+    if in_range(senses.truesight) {
+        // Truesight penetrates darkness and magical darkness, but non-magical
+        // heavy obscurement (such as dense fog/foliage) still blocks sight.
+        let non_magical_heavy = is_non_magical_heavy_obscurement(state, obs_pos.as_ref())
+            || is_non_magical_heavy_obscurement(state, target_pos);
+        return !non_magical_heavy;
+    }
+
+    if obs_heavy || target_obs == Obscurement::Heavy {
+        return false;
+    }
+
+    if light == Light::Dark {
+        return in_range(senses.darkvision);
+    }
+
+    true
+}
+
+fn is_non_magical_heavy_obscurement(state: &EncounterState, at: &Position) -> bool {
+    let Some(scene) = state.scene.as_deref() else {
+        return false;
+    };
+    let base_heavy = if scene.mode == crate::content::schema::SceneMode::Grid {
+        scene.obscured == Some(Obscurement::Heavy)
+    } else {
+        state
+            .space()
+            .and_then(|space| space.zone_of(at))
+            .and_then(|id| scene.zones.iter().find(|zone| zone.id == id))
+            .and_then(|zone| zone.obscured)
+            .or(scene.obscured)
+            == Some(Obscurement::Heavy)
+    };
+    if base_heavy {
+        return true;
+    }
+    state.zones.iter().any(|zone| {
+        zone.tags.contains(&ZoneTag::HeavilyObscured)
+            && crate::engine::position_in_zone_with_origin(state, zone, at, 0, None, None)
+                .unwrap_or(false)
+    })
+}
+
 fn can_observer_see_cell(
     state: &EncounterState,
     grid_space: &crate::space::GridSpace<'_>,
@@ -838,13 +980,126 @@ fn can_observer_see_cell(
     let Some(distance) = grid_space.distance(obs_pos.as_ref(), &target_pos) else {
         return false;
     };
-    let senses = parse_senses(state.combatants[observer].creature.senses.as_deref());
-    let light = grid_space.light_at(&target_pos);
-    if light == Light::Dark {
-        let in_darkvision = senses.darkvision.is_some_and(|r| distance <= r);
-        let in_blindsight = senses.blindsight.is_some_and(|r| distance <= r);
-        let in_truesight = senses.truesight.is_some_and(|r| distance <= r);
-        return in_darkvision || in_blindsight || in_truesight;
+    can_observer_see_position(state, observer, &target_pos, distance)
+}
+
+fn compute_available_actions(
+    state: &EncounterState,
+    observers: &[usize],
+    pending: Option<&PendingContinuationState>,
+) -> Vec<ProjectedAction> {
+    let mut actions = Vec::new();
+
+    // While a reaction window is open, normal actions are paused; only the
+    // eligible controlled reactor may respond to that reaction window.
+    if let Some(cont) = pending {
+        for &idx in observers {
+            let c = &state.combatants[idx];
+            if c.name.eq_ignore_ascii_case(&cont.window.who)
+                && c.has_reaction(state.round)
+                && !is_incapacitated(state, idx)
+            {
+                actions.push(ProjectedAction {
+                    actor: c.name.clone(),
+                    id: cont.window.reaction.clone(),
+                    kind: "reaction".to_string(),
+                });
+            }
+        }
+        return actions;
+    }
+
+    let active_turn_idx = if state.round > 0 {
+        state.initiative.get(state.turn).copied()
+    } else {
+        None
+    };
+
+    for &idx in observers {
+        if active_turn_idx != Some(idx) {
+            continue;
+        }
+        let c = &state.combatants[idx];
+        if !c.is_active() || is_incapacitated(state, idx) {
+            continue;
+        }
+        if !c.action_used {
+            if let Some(attacks) = &c.creature.attacks {
+                for atk in attacks {
+                    actions.push(ProjectedAction {
+                        actor: c.name.clone(),
+                        id: atk.id.clone(),
+                        kind: "attack".to_string(),
+                    });
+                }
+            }
+        }
+        if let Some(entries) = &c.creature.actions {
+            for entry in entries {
+                let Ok(resolved) = state.content.resolve_ability(entry) else {
+                    continue;
+                };
+                let activation = resolved.ability.activation;
+                let econ_ok = match activation {
+                    Activation::Action => !c.action_used,
+                    Activation::Bonus => !c.bonus_action_used,
+                    Activation::Free => true,
+                    Activation::Reaction
+                    | Activation::Passive
+                    | Activation::Legendary
+                    | Activation::Lair => false,
+                };
+                if !econ_ok {
+                    continue;
+                }
+                if !has_ability_resources(c, &resolved.ability, entry) {
+                    continue;
+                }
+                actions.push(ProjectedAction {
+                    actor: c.name.clone(),
+                    id: entry.id().to_string(),
+                    kind: "ability".to_string(),
+                });
+            }
+        }
+    }
+
+    actions
+}
+
+fn has_ability_resources(
+    c: &CombatantState,
+    ability: &crate::content::schema::Ability,
+    entry: &crate::content::schema::AbilityEntry,
+) -> bool {
+    let cost = entry.cost().or(ability.cost.as_ref());
+    if let Some(cost) = cost {
+        let needed = if cost.variable {
+            cost.min_amount.unwrap_or(1) as i32
+        } else {
+            cost.amount as i32
+        };
+        let available = c
+            .resources
+            .get(&cost.resource)
+            .map_or(0, |pool| pool.current);
+        if available < needed {
+            return false;
+        }
+    }
+    if let Some(min_slot) = ability.slot_level {
+        if min_slot > 0 && cost.is_none() {
+            let has_slot = (min_slot..=9).any(|lvl| {
+                let key = format!("spell-slot-{lvl}");
+                c.resources.get(&key).is_some_and(|pool| pool.current > 0)
+            }) || c
+                .resources
+                .get("pact-slot")
+                .is_some_and(|pool| pool.current > 0);
+            if !has_slot {
+                return false;
+            }
+        }
     }
     true
 }
@@ -888,6 +1143,8 @@ fn visible_zones_at_position(
     state: &EncounterState,
     pos: &Position,
     replacements: &[(String, String)],
+    zone_token_map: &mut BTreeMap<usize, String>,
+    next_zone_token: &mut usize,
 ) -> Vec<ProjectedActiveZone> {
     let mut out = Vec::new();
     for (idx, zone) in state.zones.iter().enumerate() {
@@ -923,8 +1180,16 @@ fn visible_zones_at_position(
             .iter()
             .map(|t| zone_tag_name(*t).to_string())
             .collect();
+        let token = zone_token_map
+            .entry(idx)
+            .or_insert_with(|| {
+                let t = format!("zone-{}", *next_zone_token);
+                *next_zone_token += 1;
+                t
+            })
+            .clone();
         out.push(ProjectedActiveZone {
-            token: format!("zone-{}", idx + 1),
+            token,
             shape,
             size_ft,
             origin,
@@ -938,11 +1203,12 @@ fn visible_zones_at_position(
 fn build_previews(
     state: &EncounterState,
     mode: ProjectionMode,
-    visible_cells: &BTreeSet<(i32, i32)>,
-    visible_zones: &BTreeSet<String>,
+    grid_dims: Option<(i32, i32)>,
+    projected_cells: &[ProjectedCell],
+    projected_zones: &[ProjectedZone],
+    projected_edges: &[ProjectedEdge],
     visible_indices: &BTreeSet<usize>,
     token_by_idx: &BTreeMap<usize, (String, String)>,
-    last_observed: &PlayerObservationMemory,
     controlled_lower: &BTreeSet<String>,
     req: &PreviewRequest,
 ) -> ProjectedPreviews {
@@ -950,53 +1216,69 @@ fn build_previews(
     let mut path = Vec::new();
     let mut aoe_affected = Vec::new();
     let mut aoe_targets = Vec::new();
+    let mut aoe_error = None;
+
+    // Build player-only known graph: visible view overlaid on historical static memory.
+    let known_cells: BTreeMap<(i32, i32), (bool, bool)> = projected_cells
+        .iter()
+        .filter(|c| c.knowledge != KnowledgeState::Unexplored)
+        .map(|c| {
+            (
+                (c.x, c.y),
+                (c.wall.unwrap_or(false), c.difficult.unwrap_or(false)),
+            )
+        })
+        .collect();
+
+    let known_zones: BTreeSet<String> = projected_zones
+        .iter()
+        .filter(|z| z.knowledge != KnowledgeState::Unexplored)
+        .map(|z| z.id.clone())
+        .collect();
 
     let is_known_pos = |pos: &Position| match pos {
-        Position::Cell { x, y } => {
-            visible_cells.contains(&(*x, *y)) || last_observed.cells.contains_key(&(*x, *y))
-        }
-        Position::Zone { zone } => {
-            visible_zones.contains(zone) || last_observed.zones.contains_key(zone)
-        }
+        Position::Cell { x, y } => known_cells.contains_key(&(*x, *y)),
+        Position::Zone { zone } => known_zones.contains(zone),
     };
 
-    if let (Some(actor_name), Some(space)) = (req.actor.as_deref(), state.space()) {
+    if let Some(actor_name) = req.actor.as_deref() {
         if controlled_lower.contains(&actor_name.trim().to_ascii_lowercase()) {
             if let Ok(actor_idx) = state.find_index(actor_name) {
                 let origin = state.combatants[actor_idx].position();
-                if let Some(budget) = req.move_budget_ft {
-                    match mode {
-                        ProjectionMode::Grid => {
-                            for &(x, y) in visible_cells {
-                                let pos = Position::Cell { x, y };
-                                if space
-                                    .travel_distance(&origin, &pos)
-                                    .is_some_and(|d| d <= budget)
-                                {
-                                    reachable.push(pos);
+                match mode {
+                    ProjectionMode::Grid => {
+                        if let Position::Cell { x: ox, y: oy } = origin {
+                            let GridDijkstraResult { dists, prev } =
+                                dijkstra_projected_grid((ox, oy), &known_cells);
+                            if let Some(budget) = req.move_budget_ft {
+                                for (&(x, y), &d) in &dists {
+                                    if d <= budget {
+                                        reachable.push(Position::Cell { x, y });
+                                    }
                                 }
                             }
-                        }
-                        ProjectionMode::Zones => {
-                            for zone_id in visible_zones {
-                                let pos = Position::Zone {
-                                    zone: zone_id.clone(),
-                                };
-                                if space
-                                    .travel_distance(&origin, &pos)
-                                    .is_some_and(|d| d <= budget)
-                                {
-                                    reachable.push(pos);
+                            if let Some(Position::Cell { x: dx, y: dy }) = req.path_to {
+                                if dists.contains_key(&(dx, dy)) {
+                                    path = reconstruct_grid_path((ox, oy), (dx, dy), &prev);
                                 }
                             }
                         }
                     }
-                }
-                if let Some(dest) = req.path_to.as_ref() {
-                    if is_known_pos(dest) {
-                        if let Some(steps) = space.move_route(&origin, dest, &[]) {
-                            if steps.iter().all(|s| is_known_pos(&s.position)) {
-                                path = steps.into_iter().map(|s| s.position).collect();
+                    ProjectionMode::Zones => {
+                        if let Position::Zone { zone: origin_zone } = origin {
+                            let (dists, prev) =
+                                dijkstra_projected_zones(&origin_zone, projected_edges);
+                            if let Some(budget) = req.move_budget_ft {
+                                for (z, &d) in &dists {
+                                    if d <= budget {
+                                        reachable.push(Position::Zone { zone: z.clone() });
+                                    }
+                                }
+                            }
+                            if let Some(Position::Zone { zone: dest_zone }) = req.path_to.as_ref() {
+                                if dists.contains_key(dest_zone) {
+                                    path = reconstruct_zone_path(&origin_zone, dest_zone, &prev);
+                                }
                             }
                         }
                     }
@@ -1005,19 +1287,81 @@ fn build_previews(
         }
     }
 
-    if let (Some(aoe), Some(space)) = (req.aoe.as_ref(), state.space()) {
-        if is_known_pos(&aoe.origin) {
-            let candidates = space.area_positions(&aoe.origin, aoe.radius_ft);
-            for pos in candidates {
-                if is_known_pos(&pos) {
-                    aoe_affected.push(pos);
+    if let Some(aoe) = req.aoe.as_ref() {
+        if !is_known_pos(&aoe.origin) {
+            aoe_error = Some("AoE origin is outside known positions".to_string());
+        } else {
+            let profile = SpatialProfile::for_ruleset(Some(&state.content.ruleset));
+            let spec = AreaSpecV1 {
+                shape: aoe.shape,
+                size_ft: aoe.radius_ft,
+                width_ft: aoe.width_ft,
+            };
+            match (mode, &aoe.origin) {
+                (ProjectionMode::Grid, Position::Cell { x, y }) => {
+                    let pose = SpatialPose {
+                        cell: CellPos { x: *x, y: *y, z: 0 },
+                        footprint: Footprint::ONE,
+                        facing: aoe.facing,
+                    };
+                    match area_cells(&spec, &pose, &profile) {
+                        Ok(result) => {
+                            let mut seen_xy = BTreeSet::new();
+                            for cell in result.cells {
+                                if let Some((w, h)) = grid_dims {
+                                    if cell.x < 0 || cell.y < 0 || cell.x >= w || cell.y >= h {
+                                        continue;
+                                    }
+                                }
+                                let pos = Position::Cell {
+                                    x: cell.x,
+                                    y: cell.y,
+                                };
+                                if known_cells.contains_key(&(cell.x, cell.y))
+                                    && seen_xy.insert((cell.x, cell.y))
+                                {
+                                    aoe_affected.push(pos);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            aoe_error = Some(err.to_string());
+                        }
+                    }
+                }
+                (ProjectionMode::Zones, Position::Zone { zone: origin_zone }) => {
+                    if let Err(err) = profile.validate_area(&spec) {
+                        aoe_error = Some(err.to_string());
+                    } else if !matches!(aoe.shape, AreaShape::Sphere | AreaShape::Emanation) {
+                        aoe_error = Some(format!(
+                            "area shape {:?} has no exact zone-graph representation",
+                            aoe.shape
+                        ));
+                    } else {
+                        let (dists, _) =
+                            dijkstra_projected_zones_range(origin_zone, projected_edges);
+                        for (z, d) in dists {
+                            if aoe.shape == AreaShape::Emanation && z == *origin_zone {
+                                continue;
+                            }
+                            if d <= aoe.radius_ft && known_zones.contains(&z) {
+                                aoe_affected.push(Position::Zone { zone: z });
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    aoe_error = Some("AoE origin mode does not match scene mode".to_string());
                 }
             }
-            for &idx in visible_indices {
-                let c_pos = state.combatants[idx].position();
-                if aoe_affected.contains(&c_pos) {
-                    if let Some((token, _)) = token_by_idx.get(&idx) {
-                        aoe_targets.push(token.clone());
+
+            if aoe_error.is_none() {
+                for &idx in visible_indices {
+                    let c_pos = state.combatants[idx].position();
+                    if aoe_affected.contains(&c_pos) {
+                        if let Some((token, _)) = token_by_idx.get(&idx) {
+                            aoe_targets.push(token.clone());
+                        }
                     }
                 }
             }
@@ -1029,7 +1373,174 @@ fn build_previews(
         path,
         aoe_affected,
         aoe_targets,
+        aoe_error,
     }
+}
+
+struct GridDijkstraResult {
+    dists: BTreeMap<(i32, i32), i32>,
+    prev: BTreeMap<(i32, i32), (i32, i32)>,
+}
+
+fn dijkstra_projected_grid(
+    origin: (i32, i32),
+    known_cells: &BTreeMap<(i32, i32), (bool, bool)>,
+) -> GridDijkstraResult {
+    let mut dists = BTreeMap::new();
+    let mut prev = BTreeMap::new();
+    let mut heap = BinaryHeap::new();
+    if known_cells.get(&origin).is_none_or(|&(wall, _)| wall) {
+        return GridDijkstraResult { dists, prev };
+    }
+    dists.insert(origin, 0);
+    heap.push(Reverse((0i32, origin)));
+
+    const DIRS: [(i32, i32); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+
+    while let Some(Reverse((cost, cur))) = heap.pop() {
+        if dists.get(&cur).is_some_and(|&best| cost > best) {
+            continue;
+        }
+        for (dx, dy) in DIRS {
+            let nxt = (cur.0 + dx, cur.1 + dy);
+            let Some(&(wall, difficult)) = known_cells.get(&nxt) else {
+                continue;
+            };
+            if wall {
+                continue;
+            }
+            // Prevent cutting diagonal corners past walls or unknown cells.
+            if dx != 0 && dy != 0 {
+                let adj1 = known_cells
+                    .get(&(cur.0 + dx, cur.1))
+                    .is_some_and(|&(w, _)| !w);
+                let adj2 = known_cells
+                    .get(&(cur.0, cur.1 + dy))
+                    .is_some_and(|&(w, _)| !w);
+                if !adj1 || !adj2 {
+                    continue;
+                }
+            }
+            let step = if difficult { 10 } else { 5 };
+            let next_cost = cost.saturating_add(step);
+            if dists.get(&nxt).is_none_or(|&best| next_cost < best) {
+                dists.insert(nxt, next_cost);
+                prev.insert(nxt, cur);
+                heap.push(Reverse((next_cost, nxt)));
+            }
+        }
+    }
+    GridDijkstraResult { dists, prev }
+}
+
+fn reconstruct_grid_path(
+    origin: (i32, i32),
+    dest: (i32, i32),
+    prev: &BTreeMap<(i32, i32), (i32, i32)>,
+) -> Vec<Position> {
+    if origin == dest {
+        return Vec::new();
+    }
+    let mut rev = Vec::new();
+    let mut cur = dest;
+    while cur != origin {
+        rev.push(Position::Cell { x: cur.0, y: cur.1 });
+        let Some(&p) = prev.get(&cur) else {
+            return Vec::new();
+        };
+        cur = p;
+    }
+    rev.reverse();
+    rev
+}
+
+fn dijkstra_projected_zones(
+    origin: &str,
+    edges: &[ProjectedEdge],
+) -> (BTreeMap<String, i32>, BTreeMap<String, String>) {
+    dijkstra_projected_zones_inner(origin, edges, true)
+}
+
+fn dijkstra_projected_zones_range(
+    origin: &str,
+    edges: &[ProjectedEdge],
+) -> (BTreeMap<String, i32>, BTreeMap<String, String>) {
+    dijkstra_projected_zones_inner(origin, edges, false)
+}
+
+fn dijkstra_projected_zones_inner(
+    origin: &str,
+    edges: &[ProjectedEdge],
+    apply_difficult: bool,
+) -> (BTreeMap<String, i32>, BTreeMap<String, String>) {
+    let mut dist = BTreeMap::new();
+    let mut prev = BTreeMap::new();
+    let mut heap = BinaryHeap::new();
+    dist.insert(origin.to_string(), 0);
+    heap.push(Reverse((0i32, origin.to_string())));
+
+    while let Some(Reverse((cost, cur))) = heap.pop() {
+        if dist.get(&cur).is_some_and(|&best| cost > best) {
+            continue;
+        }
+        for edge in edges {
+            if edge.door_state == Some(ProjectedDoorState::Locked) {
+                continue;
+            }
+            let neighbor = if edge.a == cur {
+                Some(&edge.b)
+            } else if !edge.one_way && edge.b == cur {
+                Some(&edge.a)
+            } else {
+                None
+            };
+            let Some(nxt) = neighbor else {
+                continue;
+            };
+            let step = if apply_difficult && edge.difficult {
+                edge.distance_ft.saturating_mul(2)
+            } else {
+                edge.distance_ft
+            };
+            let next_cost = cost.saturating_add(step);
+            if dist.get(nxt).is_none_or(|&best| next_cost < best) {
+                dist.insert(nxt.clone(), next_cost);
+                prev.insert(nxt.clone(), cur.clone());
+                heap.push(Reverse((next_cost, nxt.clone())));
+            }
+        }
+    }
+    (dist, prev)
+}
+
+fn reconstruct_zone_path(
+    origin: &str,
+    dest: &str,
+    prev: &BTreeMap<String, String>,
+) -> Vec<Position> {
+    if origin == dest {
+        return Vec::new();
+    }
+    let mut rev = Vec::new();
+    let mut cur = dest.to_string();
+    while cur != origin {
+        rev.push(Position::Zone { zone: cur.clone() });
+        let Some(p) = prev.get(&cur) else {
+            return Vec::new();
+        };
+        cur = p.clone();
+    }
+    rev.reverse();
+    rev
 }
 
 fn project_events(
@@ -1049,15 +1560,23 @@ fn project_events(
             if !ev.is_public {
                 return false;
             }
-            let actor_ok = ev.actor.as_ref().is_none_or(|a| {
+            if ev.actor_only {
+                return ev
+                    .actor
+                    .as_ref()
+                    .is_some_and(|a| controlled_lower.contains(&a.to_ascii_lowercase()));
+            }
+            if let Some(target) = ev.target.as_ref() {
+                let tl = target.to_ascii_lowercase();
+                if !controlled_lower.contains(&tl) && !visible_names.contains(&tl) {
+                    return false;
+                }
+                return true;
+            }
+            ev.actor.as_ref().is_none_or(|a| {
                 let al = a.to_ascii_lowercase();
                 controlled_lower.contains(&al) || visible_names.contains(&al)
-            });
-            let target_ok = ev.target.as_ref().is_none_or(|t| {
-                let tl = t.to_ascii_lowercase();
-                controlled_lower.contains(&tl) || visible_names.contains(&tl)
-            });
-            actor_ok && target_ok
+            })
         })
         .map(|ev| ProjectedEvent {
             kind: format!("{:?}", ev.kind).to_ascii_lowercase(),

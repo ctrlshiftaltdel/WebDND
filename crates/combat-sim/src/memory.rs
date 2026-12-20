@@ -5,8 +5,8 @@
 //! module operates strictly on caller-supplied in-memory values:
 //!
 //! - Input: immutable `&EncounterState`, optional `&PendingContinuationState`,
-//!   typed [`MemoryCommand`] (no paths, no CLI `--force` flag, no player dice),
-//!   and trusted server-side [`ExecutionContext`].
+//!   typed [`MemoryCommand`] (no paths, no CLI `--force` flag, no DM override
+//!   flags, no player dice), and trusted server-side [`ExecutionContext`].
 //! - Output: [`ExecutionOutcome`] distinguishing [`ExecutionOutcome::Pending`],
 //!   [`ExecutionOutcome::Settled`], and [`ExecutionOutcome::Rejected`].
 //!
@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::content::schema::{MetamagicKind, ZoneSide};
 use crate::engine::{self, AttackOptions, UnarmedOptions, UseOptions, ZoneCastOptions};
-use crate::reactions::{AnsweredReaction, DieRoll, ReactionReplay, ReactionWindow, ReplayError};
+use crate::reactions::{
+    AnsweredReaction, DieRoll, ReactionReplay, ReactionWindow, ReplayError, ReplayOutcome,
+};
 use crate::service::names::canonical_name;
 use crate::service::turn::{check_action_turn, check_turn, make_rng};
 use crate::space::Facing;
@@ -33,6 +35,7 @@ pub const CONTINUATION_SCHEMA_VERSION: u32 = 1;
 pub struct ExecutionContext {
     seed: Option<u64>,
     nonce: Option<u64>,
+    confirm_manual: Option<bool>,
 }
 
 impl ExecutionContext {
@@ -41,6 +44,7 @@ impl ExecutionContext {
         Self {
             seed: None,
             nonce: None,
+            confirm_manual: None,
         }
     }
 
@@ -49,6 +53,7 @@ impl ExecutionContext {
         Self {
             seed: Some(seed),
             nonce: None,
+            confirm_manual: None,
         }
     }
 
@@ -57,7 +62,14 @@ impl ExecutionContext {
         Self {
             seed,
             nonce: Some(nonce),
+            confirm_manual: None,
         }
+    }
+
+    /// Trusted server-side confirmation for manual-only spells.
+    pub fn with_confirm_manual(mut self, confirm: Option<bool>) -> Self {
+        self.confirm_manual = confirm;
+        self
     }
 
     pub fn seed(&self) -> Option<u64> {
@@ -67,7 +79,8 @@ impl ExecutionContext {
 
 /// Typed player/combat command accepted by the in-memory boundary.
 ///
-/// Intentionally excludes file paths, CLI `--force` flags, and RNG seeds.
+/// Intentionally excludes file paths, CLI `--force` flags, DM override flags
+/// (such as disabling reactions or ignoring components), and RNG seeds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MemoryCommand {
@@ -88,7 +101,7 @@ pub enum ReactionAnswer {
     Pass,
 }
 
-/// Typed attack command without CLI force/path/seed fields.
+/// Typed attack intent without CLI force/path/seed or DM-override fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryAttackCommand {
     pub attacker: String,
@@ -101,8 +114,6 @@ pub struct MemoryAttackCommand {
     pub dis: bool,
     #[serde(default)]
     pub multi: bool,
-    #[serde(default)]
-    pub no_reactions: bool,
     #[serde(default)]
     pub nonlethal: bool,
     #[serde(default)]
@@ -119,7 +130,7 @@ pub struct MemoryAttackCommand {
     pub use_inspiration: bool,
 }
 
-/// Typed cast/ability command without CLI force/path/seed fields.
+/// Typed cast/ability intent without CLI force/path/seed or DM-override fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryCastCommand {
     pub who: String,
@@ -133,15 +144,9 @@ pub struct MemoryCastCommand {
     #[serde(default)]
     pub material: Option<String>,
     #[serde(default)]
-    pub ignore_components: bool,
-    #[serde(default)]
-    pub confirm_manual: Option<bool>,
-    #[serde(default)]
     pub adv: bool,
     #[serde(default)]
     pub dis: bool,
-    #[serde(default)]
-    pub no_reactions: bool,
     #[serde(default)]
     pub nonlethal: bool,
     #[serde(default)]
@@ -154,10 +159,6 @@ pub struct MemoryCastCommand {
     pub side: Option<ZoneSide>,
     #[serde(default)]
     pub facing: Option<Facing>,
-    #[serde(default)]
-    pub no_legendary_resist: bool,
-    #[serde(default)]
-    pub use_legendary_resist: bool,
     #[serde(default)]
     pub sustain: bool,
     #[serde(default)]
@@ -266,6 +267,8 @@ pub struct PendingContinuationState {
     pub command: MemoryCommand,
     pub seed: Option<u64>,
     pub nonce: u64,
+    #[serde(default)]
+    pub confirm_manual: Option<bool>,
     pub choices: Vec<RecordedReactionAnswer>,
     pub rolls: Vec<RecordedDieRoll>,
     pub window: InternalReactionWindow,
@@ -332,16 +335,14 @@ impl RejectionReason {
         }
     }
 
-    /// Safe, player-facing error summary omitting internal replay context,
-    /// seeds, nonces, and filesystem details.
+    /// Safe, player-facing error summary omitting pending actors/reactions,
+    /// internal replay context, underlying engine error chains, seeds, nonces,
+    /// and filesystem details.
     pub fn public_message(&self) -> String {
         match self {
             Self::EncounterClosed => "encounter is closed".to_string(),
-            Self::PendingReactionExists { notice } => {
-                format!(
-                    "waiting for reaction `{}` by {}",
-                    notice.reaction, notice.who
-                )
+            Self::PendingReactionExists { .. } => {
+                "an action is waiting for a pending reaction".to_string()
             }
             Self::NoPendingReaction => "no reaction is currently pending".to_string(),
             Self::WrongReactionWindow => "reaction ID does not match the active window".to_string(),
@@ -358,8 +359,8 @@ impl RejectionReason {
                 "pending reaction no longer matches the combat event; state unchanged".to_string()
             }
             Self::InvalidContinuation => "stored continuation state is invalid".to_string(),
-            Self::InvalidCommand { reason } => reason.clone(),
-            Self::RuleRefused { detail } => detail.clone(),
+            Self::InvalidCommand { .. } => "invalid combat command".to_string(),
+            Self::RuleRefused { .. } => "action refused by combat rules".to_string(),
         }
     }
 }
@@ -397,6 +398,10 @@ pub enum CombatEventKind {
     System,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Structured combat event emitted on settlement (no CLI text parsing needed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CombatEvent {
@@ -409,18 +414,23 @@ pub struct CombatEvent {
     pub ability: Option<String>,
     pub detail: String,
     pub is_public: bool,
+    /// When true, only the controlling player of `actor` may observe this event
+    /// (for example, declining a reaction window without revealing the option to
+    /// other players).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub actor_only: bool,
 }
 
 /// Three-way result of executing one in-memory combat command.
 #[derive(Debug, Clone)]
 pub enum ExecutionOutcome {
     Pending {
-        continuation: PendingContinuationState,
+        continuation: Box<PendingContinuationState>,
         notice: PublicReactionNotice,
         prompt: String,
     },
     Settled {
-        next_state: EncounterState,
+        next_state: Box<EncounterState>,
         resource_deltas: Vec<ResourceDelta>,
         events: Vec<CombatEvent>,
         dice_rolls: Vec<RecordedDieRoll>,
@@ -484,6 +494,20 @@ pub fn execute_command(
                     reason: RejectionReason::WrongActor,
                 };
             }
+            if cont.rolls.len() != cont.window.rolls_used {
+                return ExecutionOutcome::Rejected {
+                    reason: RejectionReason::DicePrefixDiverged,
+                };
+            }
+            if cont
+                .choices
+                .iter()
+                .any(|answered| answered.window.rolls_used > cont.window.rolls_used)
+            {
+                return ExecutionOutcome::Rejected {
+                    reason: RejectionReason::DicePrefixDiverged,
+                };
+            }
             if cont.rolls.iter().any(|r| r.value == 0 || r.value > r.sides) {
                 return ExecutionOutcome::Rejected {
                     reason: RejectionReason::DicePrefixDiverged,
@@ -506,9 +530,9 @@ pub fn execute_command(
                 &cont.command,
                 cont.seed,
                 cont.nonce,
+                cont.confirm_manual,
                 updated_choices,
                 prefix,
-                Some((actor.clone(), *choice)),
             )
         }
         MemoryCommand::Attack(_) | MemoryCommand::Cast(_) => {
@@ -525,9 +549,9 @@ pub fn execute_command(
                 command,
                 ctx.seed,
                 nonce,
+                ctx.confirm_manual,
                 Vec::new(),
                 Vec::new(),
-                None,
             )
         }
     }
@@ -538,9 +562,9 @@ fn run_with_replay(
     command: &MemoryCommand,
     seed: Option<u64>,
     nonce: u64,
+    confirm_manual: Option<bool>,
     choices: Vec<RecordedReactionAnswer>,
     rolls_prefix: Vec<DieRoll>,
-    reaction_event: Option<(String, ReactionAnswer)>,
 ) -> ExecutionOutcome {
     let mut trial = original_state.clone();
     trial.pending_command = None;
@@ -558,14 +582,18 @@ fn run_with_replay(
     trial.reaction_replay = Some(replay);
 
     let mut lines = Vec::new();
-    let action_result = run_inner_command(&mut trial, command, &mut rng, &mut lines);
+    let action_result =
+        run_inner_command(&mut trial, command, confirm_manual, &mut rng, &mut lines);
     let Some(replay) = trial.reaction_replay.take() else {
         return ExecutionOutcome::Rejected {
             reason: RejectionReason::ReplayMismatch,
         };
     };
 
-    let (pending_opt, all_rolls) = match replay.finish_full(rng) {
+    let ReplayOutcome {
+        pending: pending_opt,
+        all_rolls,
+    } = match replay.finish_full(rng) {
         Ok(ok) => ok,
         Err(ReplayError::DiceDiverged) => {
             return ExecutionOutcome::Rejected {
@@ -588,12 +616,13 @@ fn run_with_replay(
             command: command.clone(),
             seed,
             nonce,
+            confirm_manual,
             choices,
             rolls: frozen_prefix.into_iter().map(Into::into).collect(),
             window: internal_window,
         };
         return ExecutionOutcome::Pending {
-            continuation,
+            continuation: Box::new(continuation),
             notice,
             prompt,
         };
@@ -605,11 +634,11 @@ fn run_with_replay(
 
     trial.log.extend(lines.iter().cloned());
     let resource_deltas = compute_resource_deltas(original_state, &trial);
-    let events = build_events(command, reaction_event.as_ref(), &lines);
+    let events = build_events(original_state, command, &choices, &resource_deltas, &lines);
     let dice_rolls = all_rolls.into_iter().map(Into::into).collect();
 
     ExecutionOutcome::Settled {
-        next_state: trial,
+        next_state: Box::new(trial),
         resource_deltas,
         events,
         dice_rolls,
@@ -619,6 +648,7 @@ fn run_with_replay(
 fn run_inner_command(
     state: &mut EncounterState,
     command: &MemoryCommand,
+    confirm_manual: Option<bool>,
     rng: &mut dyn crate::dice::DiceRng,
     lines: &mut Vec<String>,
 ) -> std::result::Result<(), RejectionReason> {
@@ -639,7 +669,7 @@ fn run_inner_command(
                 let options = UnarmedOptions {
                     advantage: req.adv,
                     disadvantage: req.dis,
-                    no_reactions: req.no_reactions,
+                    no_reactions: false,
                     nonlethal: req.nonlethal,
                     one: req.one,
                     use_bi: req.use_bi,
@@ -660,7 +690,7 @@ fn run_inner_command(
                     advantage: req.adv,
                     disadvantage: req.dis,
                     multi: false,
-                    no_reactions: req.no_reactions,
+                    no_reactions: false,
                     nonlethal: req.nonlethal,
                     use_bi: req.use_bi,
                     use_inspiration: req.use_inspiration,
@@ -677,7 +707,7 @@ fn run_inner_command(
                     advantage: req.adv,
                     disadvantage: req.dis,
                     multi: false,
-                    no_reactions: req.no_reactions,
+                    no_reactions: false,
                     nonlethal: req.nonlethal,
                     use_bi: req.use_bi,
                     use_inspiration: req.use_inspiration,
@@ -693,7 +723,7 @@ fn run_inner_command(
                 advantage: req.adv,
                 disadvantage: req.dis,
                 multi: req.multi,
-                no_reactions: req.no_reactions,
+                no_reactions: false,
                 nonlethal: req.nonlethal,
                 use_bi: req.use_bi,
                 use_inspiration: req.use_inspiration,
@@ -722,10 +752,10 @@ fn run_inner_command(
                 option: req.option,
                 slot_level: req.slot,
                 material: req.material.clone(),
-                ignore_components: req.ignore_components,
+                ignore_components: false,
                 advantage: req.adv,
                 disadvantage: req.dis,
-                no_reactions: req.no_reactions,
+                no_reactions: false,
                 nonlethal: req.nonlethal,
                 zone: ZoneCastOptions {
                     exempt: req.exempt.clone(),
@@ -734,8 +764,8 @@ fn run_inner_command(
                     side: req.side,
                     facing: req.facing,
                 },
-                no_legendary_resist: req.no_legendary_resist,
-                use_legendary_resist: req.use_legendary_resist,
+                no_legendary_resist: false,
+                use_legendary_resist: false,
                 sustain: req.sustain,
                 amount: req.amount,
                 metamagic: req.metamagic,
@@ -747,7 +777,7 @@ fn run_inner_command(
                 &who,
                 &req.ability,
                 &options,
-                req.confirm_manual,
+                confirm_manual,
                 rng,
                 lines,
             )
@@ -847,50 +877,139 @@ fn compute_resource_deltas(before: &EncounterState, after: &EncounterState) -> V
 }
 
 fn build_events(
+    before: &EncounterState,
     command: &MemoryCommand,
-    reaction_event: Option<&(String, ReactionAnswer)>,
+    choices: &[RecordedReactionAnswer],
+    resource_deltas: &[ResourceDelta],
     lines: &[String],
 ) -> Vec<CombatEvent> {
     let mut events = Vec::new();
-    if let Some((actor, answer)) = reaction_event {
+
+    // 1. Primary action event (actor-scoped for multi-target casts; never carries
+    //    exact enemy resource costs, dice internals, or unseen target names).
+    let (primary_actor, primary_ability) = match command {
+        MemoryCommand::Attack(req) => {
+            let actor =
+                canonical_name(before, &req.attacker).unwrap_or_else(|_| req.attacker.clone());
+            let target = canonical_name(before, &req.target).unwrap_or_else(|_| req.target.clone());
+            let ability = if req.unarmed {
+                Some("unarmed-strike".to_string())
+            } else {
+                req.attack.clone()
+            };
+            events.push(CombatEvent {
+                kind: CombatEventKind::Attack,
+                actor: Some(actor.clone()),
+                target: Some(target.clone()),
+                ability: ability.clone(),
+                detail: format!("{actor} attacks {target}"),
+                is_public: true,
+                actor_only: false,
+            });
+            (Some(actor), ability)
+        }
+        MemoryCommand::Cast(req) => {
+            let actor = canonical_name(before, &req.who).unwrap_or_else(|_| req.who.clone());
+            let ability = Some(req.ability.clone());
+            events.push(CombatEvent {
+                kind: CombatEventKind::Cast,
+                actor: Some(actor.clone()),
+                target: None,
+                ability: ability.clone(),
+                detail: format!("{actor} casts {}", req.ability),
+                is_public: true,
+                actor_only: false,
+            });
+            (Some(actor), ability)
+        }
+        MemoryCommand::RespondReaction { actor, .. } => (Some(actor.clone()), None),
+    };
+
+    // 2. One structured reaction event per answered reaction window.
+    //    Taking a reaction is observable to anyone who sees the reactor; passing
+    //    is visible only to the reactor's controlling player so unused reaction
+    //    capabilities of unauthorized combatants never leak.
+    for answered in choices {
+        let who = &answered.window.who;
+        let reaction = &answered.window.reaction;
         events.push(CombatEvent {
             kind: CombatEventKind::Reaction,
-            actor: Some(actor.clone()),
+            actor: Some(who.clone()),
             target: None,
-            ability: None,
-            detail: match answer {
-                ReactionAnswer::Take => format!("{actor} takes the reaction"),
-                ReactionAnswer::Pass => format!("{actor} passes on the reaction"),
+            ability: Some(reaction.clone()),
+            detail: if answered.take {
+                format!("{who} uses {reaction}")
+            } else {
+                format!("{who} declines {reaction}")
             },
             is_public: true,
+            actor_only: !answered.take,
         });
     }
-    let (kind, actor, target, ability) = match command {
-        MemoryCommand::Attack(req) => (
-            CombatEventKind::Attack,
-            Some(req.attacker.clone()),
-            Some(req.target.clone()),
-            req.attack.clone(),
-        ),
-        MemoryCommand::Cast(req) => (
-            CombatEventKind::Cast,
-            Some(req.who.clone()),
-            req.targets.first().cloned(),
-            Some(req.ability.clone()),
-        ),
-        MemoryCommand::RespondReaction { actor, .. } => {
-            (CombatEventKind::Reaction, Some(actor.clone()), None, None)
+
+    // 3. Per-target observable effects (HP and condition changes) derived from
+    //    actual resource deltas; resource pool spends remain internal.
+    for delta in resource_deltas {
+        if delta.hp_delta < 0 {
+            let dmg = -delta.hp_delta;
+            events.push(CombatEvent {
+                kind: CombatEventKind::Damage,
+                actor: primary_actor.clone(),
+                target: Some(delta.combatant.clone()),
+                ability: primary_ability.clone(),
+                detail: format!("{} takes {dmg} damage", delta.combatant),
+                is_public: true,
+                actor_only: false,
+            });
+        } else if delta.hp_delta > 0 {
+            events.push(CombatEvent {
+                kind: CombatEventKind::Damage,
+                actor: primary_actor.clone(),
+                target: Some(delta.combatant.clone()),
+                ability: primary_ability.clone(),
+                detail: format!("{} regains {} HP", delta.combatant, delta.hp_delta),
+                is_public: true,
+                actor_only: false,
+            });
         }
-    };
+        for cond in &delta.conditions_added {
+            events.push(CombatEvent {
+                kind: CombatEventKind::Condition,
+                actor: primary_actor.clone(),
+                target: Some(delta.combatant.clone()),
+                ability: primary_ability.clone(),
+                detail: format!("{} gains {cond}", delta.combatant),
+                is_public: true,
+                actor_only: false,
+            });
+        }
+        for cond in &delta.conditions_removed {
+            events.push(CombatEvent {
+                kind: CombatEventKind::Condition,
+                actor: primary_actor.clone(),
+                target: Some(delta.combatant.clone()),
+                ability: primary_ability.clone(),
+                detail: format!("{} loses {cond}", delta.combatant),
+                is_public: true,
+                actor_only: false,
+            });
+        }
+    }
+
+    // 4. Raw engine log lines remain server-internal (`is_public: false`) so
+    //    spell-slot expenditures, die faces, and unseen-target details never
+    //    leak into player projections.
     for line in lines {
         events.push(CombatEvent {
-            kind,
-            actor: actor.clone(),
-            target: target.clone(),
-            ability: ability.clone(),
+            kind: CombatEventKind::System,
+            actor: primary_actor.clone(),
+            target: None,
+            ability: primary_ability.clone(),
             detail: line.clone(),
-            is_public: true,
+            is_public: false,
+            actor_only: false,
         });
     }
+
     events
 }
