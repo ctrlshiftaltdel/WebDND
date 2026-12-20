@@ -50,6 +50,11 @@ pub(crate) fn ready_with_manual_confirmation(
     let description = normalize_ready_description(&options.description)?;
     validate_ready_response(state, index, &options.response)?;
     let ready_ability = ready_ability(state, index, &options.response)?;
+    if let Some(resolved) = &ready_ability {
+        // Ready prepays the cast; run the same pre-cost `dispel_magic` check
+        // the normal cast path runs so a failure spends nothing.
+        super::abilities::ensure_dispel_caster_has_spellcasting(state, index, &resolved.ability)?;
+    }
     let manual_confirmed = match &ready_ability {
         Some(resolved) => check_manual_spell_cast(&resolved.ability, false, manual_confirmation)?,
         None => false,
@@ -58,7 +63,7 @@ pub(crate) fn ready_with_manual_confirmation(
         .as_ref()
         .and_then(|resolved| resolved.ability.cost.as_ref());
     let cast_marker = match &ready_ability {
-        Some(resolved) => check_spell_turn(state, index, &resolved.ability, ready_cost)?,
+        Some(resolved) => check_spell_turn(state, index, &resolved.ability, ready_cost, false)?,
         None => None,
     };
 
@@ -89,7 +94,12 @@ pub(crate) fn ready_with_manual_confirmation(
             ));
         }
         if resolved.ability.concentration {
-            begin_concentration(state, index, &resolved.ability, log);
+            let cast_level = resolved
+                .ability
+                .slot_level
+                .filter(|level| *level > 0)
+                .map(|level| level as u32);
+            begin_concentration(state, index, &resolved.ability, cast_level, log);
         }
     }
 
@@ -308,7 +318,15 @@ pub(super) fn validate_ready_response(
                 .target_type;
             match target_type {
                 TargetType::SelfTarget => {
-                    if target.is_some() {
+                    if is_self_source_area(&resolved.ability) {
+                        // The stored target is the aim anchor for a
+                        // self-origin area, not a spell target.
+                        if let Some(target) = target {
+                            state
+                                .find_index(target)
+                                .map_err(|error| anyhow!(error.to_string()))?;
+                        }
+                    } else if target.is_some() {
                         bail!("`{ability}` targets self and does not take --target");
                     }
                 }
@@ -371,6 +389,8 @@ pub(super) fn activation_label(activation: Activation) -> &'static str {
         Activation::Reaction => "reaction",
         Activation::Passive => "passive",
         Activation::Free => "free",
+        Activation::Legendary => "legendary-action",
+        Activation::Lair => "lair-action",
     }
 }
 
@@ -544,7 +564,19 @@ pub(super) fn execute_ready_response(
             let mut targets = Vec::new();
             let mut zone_center = None;
             match target_type {
-                TargetType::SelfTarget => {}
+                TargetType::SelfTarget => {
+                    if is_self_source_area(&resolved.ability) {
+                        if let Some(label) = target.as_deref() {
+                            targets.push(resolve_ready_target(
+                                state,
+                                holder,
+                                Some(label),
+                                source,
+                                "ability",
+                            )?);
+                        }
+                    }
+                }
                 TargetType::Zone => {
                     let label = target.as_deref().ok_or_else(|| {
                         anyhow!("readied area ability `{ability}` has no stored target")
@@ -557,9 +589,11 @@ pub(super) fn execute_ready_response(
                     targets.push(target);
                 }
             }
-            let damaging = effects_have_damage(&resolved.ability.effects);
-            for target in &targets {
-                ensure_not_charmed_target(state, holder, *target, damaging)?;
+            if !is_self_source_area(&resolved.ability) {
+                let damaging = effects_have_damage(&resolved.ability.effects);
+                for target in &targets {
+                    ensure_not_charmed_target(state, holder, *target, damaging)?;
+                }
             }
             if resolved.ability.concentration
                 && !ready_ability_concentration_active(state, holder, &resolved.ability.id)
@@ -850,6 +884,9 @@ pub(crate) fn use_entry_with_manual_confirmation(
     rng: &mut dyn DiceRng,
     log: &mut dyn LogSink,
 ) -> Result<()> {
+    if options.no_legendary_resist && options.use_legendary_resist {
+        bail!("--no-legendary-resist and --use-legendary-resist cannot be used together");
+    }
     let actor = state
         .find_index(actor_name)
         .map_err(|error| anyhow!(error.to_string()))?;
@@ -866,16 +903,36 @@ pub(crate) fn use_entry_with_manual_confirmation(
         spend_action(state, actor, Activation::Action, log)?;
         let attack = state.combatants[actor].find_attack(name)?.clone();
         let profile = AttackProfile::from_attack(&attack);
-        let options = AttackOptions {
+        let attack_options = AttackOptions {
             advantage: options.advantage,
             disadvantage: options.disadvantage,
             multi: false,
             no_reactions: options.no_reactions,
             nonlethal: options.nonlethal,
+            use_bi: false,
+            use_inspiration: false,
         };
-        resolve_attack(
-            state, actor, target, &profile, None, &options, rng, log, false, false,
-        )?;
+        let prev_lr = (
+            state.no_legendary_resist_request,
+            state.use_legendary_resist_request,
+        );
+        state.no_legendary_resist_request = options.no_legendary_resist;
+        state.use_legendary_resist_request = options.use_legendary_resist;
+        let result = resolve_attack(
+            state,
+            actor,
+            target,
+            &profile,
+            None,
+            &attack_options,
+            rng,
+            log,
+            false,
+            false,
+        );
+        state.no_legendary_resist_request = prev_lr.0;
+        state.use_legendary_resist_request = prev_lr.1;
+        result?;
         log_outcome(state, log);
         return Ok(());
     }

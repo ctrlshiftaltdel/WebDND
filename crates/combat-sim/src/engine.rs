@@ -17,25 +17,26 @@ use crate::content::schema::{
     Ability, AbilityCost, AbilityEntry, AbilityName, ActionResolution, Activation, Attack,
     AttackEffect, AttackKind, AttackProperty, BasicAction, CastingUnit, CheckEffect, CheckWho,
     ConditionFlag, Cover, CritMode, DamageEffect, DamagePart, DamageType, Direction, Duration,
-    DurationUntil, Effect, EndsOn, ExprValue, ForcedMoveEffect, GrappleRule, Light, Modifier,
-    ModifierApplies, ModifierEffect, ModifierFilter, Obscurement, OncePer, Predicate, Recharge,
+    DurationUntil, Effect, EndsOn, ExprValue, ForcedMoveEffect, GrappleRule, InspirationMode,
+    LairActionsSpec, LegendaryResistancePolicy, Light, MetamagicKind, Modifier, ModifierApplies,
+    ModifierEffect, ModifierFilter, Obscurement, OncePer, PassiveAura, Predicate, Recharge,
     SaveEffect, SaveEndsAt, SceneMode, ShoveRule, Size, TargetRef, TargetSide, TargetType,
-    ToggleTriggerEffect, Trigger, TriggerWhen, TwoWeaponRule, UnarmedStrikeRule,
+    ToggleTriggerEffect, Trigger, TriggerWhen, TwoWeaponRule, UnarmedStrikeRule, ZoneSide,
 };
 use crate::content::{ContentRegistry, ResolvedAbility};
 use crate::dice::{seeded_rng, D20Roll, DiceExpr, DiceRng, RollMode, RollRecord};
 use crate::space::{
-    AreaShape, AreaSpecV1, BlockerKind, CellPos, CoverResult, Explain, FallAbility, FallCause,
-    FallMap, FallResolution, FallResolver, FallRuleKind, FlightCapability, FlightCheck,
-    FlightConditions, FlightRules, FlightState, FlightSubject, Footprint, GridMap, HeightProfile,
-    LandingCondition, LandingOutcome, LineOfSight, MovementCell, MovementMap, MovementPlanner,
-    PlanOutcome, Position, Space, SpaceView, SpatialBlocker, SpatialBody, SpatialPose,
-    SpatialProfile, TraversalCreature, OPEN_ZONE,
+    AreaShape, AreaSpecV1, BlockerKind, CellPos, CoverResult, Explain, Facing, FallAbility,
+    FallCause, FallMap, FallResolution, FallResolver, FallRuleKind, FlightCheck, FlightConditions,
+    FlightRules, FlightState, FlightSubject, Footprint, GridMap, HeightProfile, LandingCondition,
+    LandingOutcome, LineOfSight, MovementCell, MovementMap, MovementPlanner, PlanOutcome, Position,
+    Space, SpaceView, SpatialBlocker, SpatialBody, SpatialPose, SpatialProfile, TraversalCreature,
+    OPEN_ZONE,
 };
 use crate::state::{
     ability_from_text, active_duration, ActiveCondition, ActiveDuration, ActiveSaveEnds,
-    CombatOutcome, CombatantState, DeathSaves, EncounterState, ReadyResponse, ReadyState,
-    ReadyTrigger,
+    CombatOutcome, CombatantState, DeathSaves, EncounterState, LairRuntimeState, ReadyResponse,
+    ReadyState, ReadyTrigger, LEGENDARY_ACTIONS_RESOURCE, LEGENDARY_RESISTANCE_RESOURCE,
 };
 
 /// Destination for engine log lines.
@@ -85,6 +86,10 @@ pub struct AttackOptions {
     pub no_reactions: bool,
     /// Knock the target out instead of killing it if this melee attack drops it to 0 HP.
     pub nonlethal: bool,
+    /// Spend a stored bonus die (e.g. Bardic Inspiration) on this attack roll.
+    pub use_bi: bool,
+    /// Spend Inspiration (2014 Advantage / 2024 Heroic Inspiration reroll) on this attack roll.
+    pub use_inspiration: bool,
 }
 
 /// Unarmed Strike options (the attack itself, not the 2024 grapple/shove
@@ -98,6 +103,10 @@ pub struct UnarmedOptions {
     /// Resolve exactly one Unarmed Strike and leave the remaining Attack action
     /// slots open.
     pub one: bool,
+    /// Spend a stored bonus die on this attack roll.
+    pub use_bi: bool,
+    /// Spend Inspiration on this attack roll.
+    pub use_inspiration: bool,
 }
 
 /// Ready action setup. The response is stored as structured state and later
@@ -175,6 +184,28 @@ const TURN_BONUS_SPELL: &str = "casting-turn:bonus-spell";
 const TURN_OTHER_SPELL: &str = "casting-turn:other-spell";
 const TURN_SLOT_SPELL: &str = "casting-turn:slot-spell";
 
+/// Persistent-zone cast options threaded through `use`/`cast`.
+///
+/// A struct (not loose fields on [`UseOptions`] / [`CastParams`]) so later
+/// packages can add zone-only options without touching every literal.
+#[derive(Debug, Clone, Default)]
+pub struct ZoneCastOptions {
+    /// Creatures the new zone's persistent triggers never affect.
+    pub exempt: Vec<String>,
+    /// `cast --unanchored` (DEC-B2-17): the zone is not anchored to solid
+    /// ground and collapses at the start of the caster's next turn.
+    pub unanchored: bool,
+    /// `cast --ring` (DEC-B2-24): place a `line` zone as a ring wall. Data
+    /// `ring: true` still means the zone is always a ring.
+    pub ring: bool,
+    /// `cast --side near|far` (DEC-B2-25): selected side of a wall. Overrides
+    /// the data's `ZoneSpec.side`.
+    pub side: Option<ZoneSide>,
+    /// `cast --facing north|east|south|west` (DEC-B2-23): a straight wall's
+    /// near-side normal. Overrides the default (wall centre -> caster).
+    pub facing: Option<Facing>,
+}
+
 /// Ability/use command options.
 #[derive(Debug, Clone, Default)]
 pub struct UseOptions {
@@ -193,6 +224,36 @@ pub struct UseOptions {
     /// DM override that skips component declarations; logged as
     /// `COMPONENTS IGNORED` (v1.6 D-4).
     pub ignore_components: bool,
+    /// Persistent-zone options (`cast --exempt`).
+    pub zone: ZoneCastOptions,
+    /// Suppress automatic Legendary Resistance on failed saves triggered by this command.
+    pub no_legendary_resist: bool,
+    /// Explicitly spend Legendary Resistance on failed saves triggered by this command.
+    pub use_legendary_resist: bool,
+    /// Reactivate an ongoing concentration ability (`sustained_action`) without spending a slot.
+    pub sustain: bool,
+    /// Variable resource spend for `cost.variable: true` abilities (e.g. Lay on Hands `--amount N`).
+    pub amount: Option<u32>,
+    /// Optional Metamagic option applied to a cast spell (`quickened`, `subtle`, `empowered`).
+    pub metamagic: Option<MetamagicKind>,
+    /// Cast from a Spell Scroll (no spell slot spent; class list & DC 10+level check).
+    pub scroll: bool,
+}
+
+/// Saving throw command options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SaveOptions {
+    pub mode: RollMode,
+    /// Suppress automatic Legendary Resistance if the save fails.
+    pub no_legendary_resist: bool,
+    /// Explicitly spend Legendary Resistance if the save fails (including `Manual` policy).
+    pub use_legendary_resist: bool,
+    /// Voluntarily fail the saving throw (never triggers Legendary Resistance).
+    pub voluntary_fail: bool,
+    /// Spend a stored bonus die on this saving throw.
+    pub use_bi: bool,
+    /// Spend Inspiration on this saving throw.
+    pub use_inspiration: bool,
 }
 
 /// Spell-cast parameters carried into the shared executor
@@ -205,6 +266,16 @@ pub struct CastParams {
     pub material: Option<String>,
     pub ignore_components: bool,
     pub manual_confirmation: Option<bool>,
+    /// Persistent-zone options resolved for this cast.
+    pub zone: ZoneCastOptions,
+    /// Reactivate an ongoing concentration ability without spending a slot.
+    pub sustain: bool,
+    /// Variable resource spend for `cost.variable: true` abilities.
+    pub amount: Option<u32>,
+    /// Optional Metamagic option applied to a cast spell.
+    pub metamagic: Option<MetamagicKind>,
+    /// Cast from a Spell Scroll.
+    pub scroll: bool,
 }
 
 /// A character's condition-duration override supplied by the CLI.
@@ -242,38 +313,69 @@ mod attack;
 mod concentration;
 mod conditions;
 mod damage;
+mod dispel;
 mod effects;
 mod flight;
+mod forms_env;
 mod helpers;
+mod map;
 mod modifiers;
 mod movement;
+mod optional_rules;
 mod predicates;
 mod ready;
 mod resolve;
 mod saves;
 mod senses;
 mod spatial;
+mod standard_actions;
 mod status;
 mod triggers;
+mod turn_brief;
 mod turns;
+mod zones;
+mod zones_end;
 
 pub use abilities::*;
+// Shared with `crate::ai`: the planner must classify self-origin areas the
+// same way the engine does, without a second copy of the predicate.
+pub(crate) use abilities::is_self_source_area;
 pub use actions::*;
 pub use attack::*;
+pub(crate) use attack::{is_spell_attack, simple_attack_forecast_with_ability};
 pub use concentration::*;
 pub use conditions::*;
 pub use damage::*;
 use effects::*;
 pub use flight::*;
+pub use forms_env::*;
+pub(crate) use helpers::ability_name_from_attack_kind;
 pub use helpers::*;
+pub use map::*;
 use modifiers::*;
 pub use movement::*;
+pub(crate) use movement::{spatial_route_cost, spatial_route_query};
+use optional_rules::*;
+pub use optional_rules::{is_flanked, is_morale_broken};
 use predicates::*;
 pub use ready::*;
 use resolve::*;
 pub use saves::*;
 pub use senses::*;
 use spatial::*;
+pub(crate) use spatial::{
+    effective_speed, spatial_body_distance, spatial_can_reach, spatial_can_reach_from_position,
+    spatial_distance_from_position, spatial_query_enabled,
+};
+pub use standard_actions::*;
 pub use status::*;
 pub use triggers::*;
+pub use turn_brief::*;
 pub use turns::*;
+pub use zones::{
+    apply_escape_zone, apply_move_zone, plan_escape_zone, plan_move_zone, remove_zone,
+    remove_zone_with_rng, zone_status, zone_status_line, EscapePlan, MovePlan, ZoneStatus,
+};
+/// Shared with `crate::ai`: the planner's tie-break counts harmful zones with
+/// the same membership rule as the engine (DEC-B2-19).
+pub(crate) use zones::{spell_blocked_by_barrier, teleport_blocked_cells, zone_threat_at};

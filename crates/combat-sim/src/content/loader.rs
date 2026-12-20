@@ -674,6 +674,12 @@ impl ContentSources {
     /// registry. The edition's SRD libraries load first, then the unlocked
     /// full packs (FULL rulesets), then adventures and characters.
     pub fn load(&self) -> Result<ContentRegistry> {
+        self.load_with_ruleset(None)
+    }
+
+    /// Loads content sources with an optional ruleset/edition override (e.g.
+    /// from `--rules 2014` or `--rules 2024`).
+    pub fn load_with_ruleset(&self, ruleset_override: Option<&str>) -> Result<ContentRegistry> {
         let mut registry = ContentRegistry::default();
         let mut libraries = Vec::new();
         let mut adventures = Vec::new();
@@ -717,9 +723,23 @@ impl ContentSources {
                 .map(|path| resolve_relative(base, path.as_path()));
         }
 
+        if let Some(value) = ruleset_override {
+            ruleset = Ruleset::parse(value).with_context(|| format!("for `--rules {value}`"))?;
+        }
+
         libraries.extend(self.libraries.iter().cloned());
         adventures.extend(self.adventures.iter().cloned());
         characters.extend(self.characters.iter().cloned());
+
+        if libraries.is_empty()
+            && adventures.is_empty()
+            && characters.is_empty()
+            && ruleset_override.is_some()
+        {
+            if let Some(default_lib) = default_combat_library() {
+                libraries.push(default_lib);
+            }
+        }
 
         if libraries.is_empty() && adventures.is_empty() && characters.is_empty() {
             bail!(
@@ -1044,13 +1064,38 @@ fn load_source(
             }
         });
     }
-    // Packs are the base layer; ordinary content overrides them by entity id.
-    // `sort_by_key` is stable, so files keep their path order inside each group.
-    files.sort_by_key(|file| !super::pack::is_pack_path(file));
+    // Load precedence inside one source tree:
+    // 0) content packs (`*.pack.json`),
+    // 1) SRD base files (`srd/` directory and `srd-*` overlays),
+    // 2) hand-written content (always overrides SRD base entries by id).
+    // `sort_by_key` is stable, so files keep their path order inside each tier.
+    files.sort_by_key(|file| load_tier(file));
     for file in files {
         load_file(&file, ruleset, strict, registry)?;
     }
     Ok(())
+}
+
+fn load_tier(file: &Path) -> u8 {
+    if super::pack::is_pack_path(file) {
+        0
+    } else if is_srd_base_path(file) {
+        1
+    } else {
+        2
+    }
+}
+
+fn is_srd_base_path(file: &Path) -> bool {
+    file.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("srd"))
+    }) || file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("srd-"))
 }
 
 fn full_pack_required_error(ruleset: Ruleset) -> anyhow::Error {
@@ -1406,8 +1451,65 @@ fn apply_pack(
         );
     }
     registry.packs.insert(meta.id.clone(), meta);
-    apply_container(pack.content, source, registry);
+    let mut content = pack.content;
+    if let Some(creatures) = &mut content.creatures {
+        for creature in creatures {
+            backfill_pack_creature_cr_xp(creature);
+        }
+    }
+    apply_container(content, source, registry);
     Ok(())
+}
+
+/// Populates `cr` and `xp` on legacy SRD pack creatures without modifying the
+/// on-disk `.pack.json` files (preserving FNV-1a hashes).
+fn backfill_pack_creature_cr_xp(creature: &mut Creature) {
+    if creature.cr.is_none() {
+        if let Some(tags) = &creature.tags {
+            for tag in tags {
+                if let Some(raw) = tag.strip_prefix("cr-") {
+                    let candidate = match raw {
+                        "1-8" => "1/8".to_string(),
+                        "1-4" => "1/4".to_string(),
+                        "1-2" => "1/2".to_string(),
+                        other => other.to_string(),
+                    };
+                    if Creature::is_valid_cr(&candidate) {
+                        creature.cr = Some(candidate);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(notes) = creature.notes.as_deref() {
+        if creature.cr.is_none() {
+            if let Some(cr) = parse_cr_from_notes(notes) {
+                creature.cr = Some(cr);
+            }
+        }
+        if creature.xp.is_none() {
+            if let Some(xp) = parse_xp_from_notes(notes) {
+                creature.xp = Some(xp);
+            }
+        }
+    }
+}
+
+fn parse_cr_from_notes(notes: &str) -> Option<String> {
+    let idx = notes.find("CR ")?;
+    let rest = &notes[idx + 3..];
+    let token = rest
+        .split(|c: char| !(c.is_ascii_digit() || c == '/'))
+        .next()?;
+    Creature::is_valid_cr(token).then(|| token.to_string())
+}
+
+fn parse_xp_from_notes(notes: &str) -> Option<u32> {
+    let idx = notes.find("(XP ")?;
+    let rest = &notes[idx + 4..];
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse::<u32>().ok()
 }
 
 fn apply_container(file: ContentFile, source: &ContentSource, registry: &mut ContentRegistry) {
@@ -1420,7 +1522,10 @@ fn apply_container(file: ContentFile, source: &ContentSource, registry: &mut Con
     for item in file.abilities.unwrap_or_default() {
         registry.insert_item(ContentItem::Ability(item), source);
     }
-    for item in file.creatures.unwrap_or_default() {
+    for mut item in file.creatures.unwrap_or_default() {
+        if is_srd_base_path(&source.path) {
+            backfill_pack_creature_cr_xp(&mut item);
+        }
         registry.insert_item(ContentItem::Creature(item), source);
     }
     for item in file.ai_templates.unwrap_or_default() {
@@ -1507,6 +1612,26 @@ impl<'a> ShownItem<'a> {
             item: item.to_json(),
         }
     }
+}
+
+/// Default layered combat library (`rules/combat`) used when `--rules` is
+/// passed without an explicit `--lib` or `--campaign`.
+pub fn default_combat_library() -> Option<PathBuf> {
+    if let Some(root) = play_root() {
+        for rel in ["rules/combat", "Rules/combat"] {
+            let candidate = root.join(rel);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    for rel in ["rules/combat", "Rules/combat", "LetsPlay/Rules/combat"] {
+        let candidate = PathBuf::from(rel);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// The play folder this binary belongs to: `TALKDND_ROOT`, else the parent of

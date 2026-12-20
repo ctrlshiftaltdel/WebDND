@@ -8,12 +8,25 @@ pub(super) fn gate_entry(command: &Command) -> &'static str {
         | Command::Attack { .. }
         | Command::Grapple { .. }
         | Command::Shove { .. }
+        | Command::Dodge { .. }
+        | Command::Disengage { .. }
+        | Command::Dash { .. }
+        | Command::Hide { .. }
+        | Command::Help { .. }
+        | Command::Search { .. }
+        | Command::Study { .. }
+        | Command::Drop { .. }
+        | Command::Stand { .. }
+        | Command::Stabilize { .. }
+        | Command::Potion { .. }
         | Command::Damage { .. }
         | Command::Heal { .. }
         | Command::Save { .. }
         | Command::Check { .. }
         | Command::Cast { .. }
         | Command::Use { .. }
+        | Command::Legendary { .. }
+        | Command::Lair { .. }
         | Command::Condition { .. }
         | Command::Move { .. }
         | Command::Ready { .. }
@@ -25,9 +38,17 @@ pub(super) fn gate_entry(command: &Command) -> &'static str {
         | Command::Interact { .. }
         | Command::Deathsave { .. }
         | Command::Next
+        | Command::StepAi { .. }
+        | Command::Batch { .. }
         | Command::Rest { .. }
         | Command::Activate { .. }
-        | Command::Add { .. } => "combat-sim:state-write",
+        | Command::Add { .. }
+        | Command::Form { .. }
+        | Command::Summon { .. }
+        | Command::Mount { .. }
+        | Command::Dismount { .. }
+        | Command::Light { .. }
+        | Command::Swap { .. } => "combat-sim:state-write",
         Command::LongCast {
             action: LongCastCmd::Status,
         }
@@ -36,10 +57,19 @@ pub(super) fn gate_entry(command: &Command) -> &'static str {
         } => "combat-sim:status",
         Command::LongCast { .. } | Command::Encounter { .. } => "combat-sim:state-write",
         Command::Roll { .. } => "combat-sim:roll",
-        Command::Status { .. } => "combat-sim:status",
-        Command::Scene => "combat-sim:scene",
+        Command::Status { .. } | Command::TurnBrief { .. } => "combat-sim:status",
+        Command::Scene | Command::Map { .. } => "combat-sim:scene",
         Command::Log { .. } => "combat-sim:log",
         Command::Simulate { .. } => "combat-sim:simulate",
+        Command::Budget { .. } | Command::Balance { .. } | Command::Aoe { .. } => {
+            "combat-sim:content-read"
+        }
+        Command::Zone { command } => match command {
+            ZoneCommand::List => "combat-sim:status",
+            ZoneCommand::Remove { .. } | ZoneCommand::Move { .. } | ZoneCommand::Escape { .. } => {
+                "combat-sim:state-write"
+            }
+        },
         Command::Party { command } => match command {
             PartyCommand::Show => "combat-sim:party-show",
             PartyCommand::Rest { .. } | PartyCommand::SetHp { .. } | PartyCommand::Sync { .. } => {
@@ -238,8 +268,11 @@ mod tests {
             nonlethal: false,
             unarmed: false,
             offhand: false,
+            adjacent: false,
             one: false,
             force: false,
+            use_bi: false,
+            use_inspiration: false,
         };
         assert_eq!(gate_entry(&attack), "combat-sim:state-write");
         assert_eq!(
@@ -261,5 +294,17 @@ mod tests {
             write_targets(&roll, save.as_deref(), state.as_deref(), &sources),
             "roll targets"
         );
+
+        let zone_list = Command::Zone {
+            command: ZoneCommand::List,
+        };
+        assert_eq!(gate_entry(&zone_list), "combat-sim:status");
+
+        let zone_remove = Command::Zone {
+            command: ZoneCommand::Remove {
+                id: "test-zone-1".into(),
+            },
+        };
+        assert_eq!(gate_entry(&zone_remove), "combat-sim:state-write");
     }
 }

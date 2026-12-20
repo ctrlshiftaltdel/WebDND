@@ -76,7 +76,7 @@ pub fn flight_check(state: &EncounterState, who: &str) -> Result<FlightCheck> {
             )],
         });
     }
-    let capability = FlightCapability::from_speed(&combatant.creature.speed());
+    let capability = effective_flight_capability(state, index);
     let fly_speed_ft = effective_fly_speed(state, index);
     let conditions = FlightConditions {
         knocked_down: has_flag(state, index, ConditionFlag::StandUpHalfSpeed),
@@ -191,6 +191,11 @@ pub fn apply_fall(
     let index = state
         .find_index(who)
         .map_err(|error| anyhow!(error.to_string()))?;
+    let old_pos = state.combatants[index].position();
+    let old_z_ft = state.combatants[index]
+        .pose
+        .map(|pose| pose.cell.z)
+        .unwrap_or_else(|| state.combatants[index].vertical_state().altitude_ft);
     // Mark the fall before damage/landing conditions are applied. A nested
     // condition (Prone) must not re-trigger the flight check.
     let mut falling = state.combatants[index].vertical_state();
@@ -218,7 +223,26 @@ pub fn apply_fall(
     let mut damage_rolled = 0;
     let mut damage_taken = 0;
     let mut damage_halved_by_liquid = false;
-    if !resolution.damage.is_zero() {
+    let safe_fall_conds: Vec<String> = state.combatants[index]
+        .conditions
+        .iter()
+        .filter(|active| {
+            state
+                .content
+                .conditions
+                .get(&active.condition)
+                .is_some_and(|def| def.movement.negate_fall_damage)
+        })
+        .map(|active| active.condition.clone())
+        .collect();
+    if !safe_fall_conds.is_empty() {
+        log.log(format_args!(
+            "{name} descends slowly and lands safely (0 fall damage)"
+        ));
+        for cond_id in &safe_fall_conds {
+            remove_condition_from(state, index, cond_id, "landed safely", log);
+        }
+    } else if !resolution.damage.is_zero() {
         let expression = resolution.damage.expression();
         let parsed = expression
             .parse::<DiceExpr>()
@@ -285,6 +309,11 @@ pub fn apply_fall(
         *x = resolution.landing.cell.x;
         *y = resolution.landing.cell.y;
     }
+    let new_pos = state.combatants[index].position();
+    let new_z_ft = resolution.landing.cell.z;
+    zones::fire_move(
+        state, index, &old_pos, old_z_ft, &new_pos, new_z_ft, 0, None, rng, log,
+    )?;
     Ok(Some(FallReport {
         resolution,
         damage_rolled,
@@ -310,14 +339,14 @@ pub(super) fn roll_fall_check(
         FallAbility::Dexterity => AbilityName::Dex,
     };
     let base = state.combatants[index].skill_bonus(skill);
-    let (mode, advantages, disadvantages) =
-        check_modifiers(state, index, Some(ability_name), skill);
+    let (mode, bonuses, advantages, disadvantages) =
+        check_modifiers(state, index, Some(ability_name), skill, rng);
     let result = roll_d20(
         state,
         index,
         base,
         mode,
-        Vec::new(),
+        bonuses,
         advantages,
         disadvantages,
         rng,
@@ -413,7 +442,7 @@ pub fn fly(
     let index = state
         .find_index(who)
         .map_err(|error| anyhow!(error.to_string()))?;
-    ensure_can_act(state, index)?;
+    ensure_mobile_actor(state, index)?;
     let scene = state
         .scene
         .as_deref()
@@ -430,7 +459,7 @@ pub fn fly(
         .floor_at(pose.cell.x, pose.cell.y)
         .ok_or_else(|| anyhow!("`{}` is not on a fall column", state.combatants[index].name))?;
     let current = state.combatants[index].vertical_state();
-    let capability = FlightCapability::from_speed(&state.combatants[index].creature.speed());
+    let capability = effective_flight_capability(state, index);
     let name = state.combatants[index].name.clone();
     let height = HeightProfile::default()
         .resolve(state.combatants[index].creature.size(), None)
@@ -680,6 +709,7 @@ pub fn interact(
         damage_scale: 1.0,
         has_advantage: false,
         has_disadvantage: false,
+        dc_override: None,
     };
     run_interaction(state, &context, &interact, option, rng, log)
 }
@@ -782,13 +812,14 @@ pub(super) fn roll_check_spec(
     } else {
         bail!("interaction check needs `skill` or `ability`");
     };
-    let (mode, advantages, disadvantages) = check_modifiers(state, who, ability, &label);
+    let (mode, bonuses, advantages, disadvantages) =
+        check_modifiers(state, who, ability, &label, rng);
     let result = roll_d20(
         state,
         who,
         base,
         mode,
-        Vec::new(),
+        bonuses,
         advantages,
         disadvantages,
         rng,
@@ -1059,19 +1090,64 @@ pub(super) fn death_save_at(
         log.log(format_args!("{name} is stable"));
         return Ok(());
     }
-    let mode = if exhaustion_attack_save_disadvantage(state, index) {
-        RollMode::Disadvantage
-    } else {
-        RollMode::Normal
+    let mut context = PredicateContext::for_owner(index);
+    context.target = Some(index);
+    let mut has_advantage = false;
+    let mut has_disadvantage = exhaustion_attack_save_disadvantage(state, index);
+    let mut adv_sources = Vec::new();
+    let mut dis_sources = Vec::new();
+    if has_disadvantage {
+        dis_sources.push("exhaustion".to_string());
+    }
+    let mut bonuses = Vec::new();
+    for collected in collect_modifiers(state, index, ModifierApplies::DeathSave, &context, None) {
+        match collected.modifier.effect {
+            ModifierEffect::Advantage => {
+                has_advantage = true;
+                adv_sources.push(collected.label);
+            }
+            ModifierEffect::Disadvantage => {
+                has_disadvantage = true;
+                dis_sources.push(collected.label);
+            }
+            ModifierEffect::Bonus | ModifierEffect::Penalty => {
+                if let Some(value) = &collected.modifier.value {
+                    let expr_context = score_context(&state.combatants[index]);
+                    let (_, expression) = evaluate_value(&expr_context, value)?;
+                    let mut record = expression.roll(rng);
+                    if collected.modifier.effect == ModifierEffect::Penalty {
+                        record = negate_roll_record(record);
+                    }
+                    bonuses.push(BonusTerm {
+                        label: collected.label,
+                        record,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    finish_collected_modifiers(
+        state,
+        index,
+        ModifierApplies::DeathSave,
+        &context,
+        None,
+        log,
+    );
+    let mode = match (has_advantage, has_disadvantage) {
+        (true, false) => RollMode::Advantage,
+        (false, true) => RollMode::Disadvantage,
+        _ => RollMode::Normal,
     };
     let roll = roll_d20(
         state,
         index,
         0,
         mode,
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
+        bonuses,
+        adv_sources,
+        dis_sources,
         rng,
     );
     log.log(format_args!("{name} death save: {}", roll.text()));
@@ -1175,11 +1251,29 @@ pub fn rest_with_options(
     if food_and_water && kind == RestKind::Short {
         bail!("--food-and-water is only for long rests");
     }
+    // Rests clear only the edition's prone condition; other unlimited
+    // conditions stay for the DM. Missing configuration is a no-op.
+    let prone_condition = state
+        .content
+        .rules
+        .combat_actions
+        .as_ref()
+        .and_then(|actions| actions.shove.as_ref())
+        .and_then(|shove| shove.prone_condition.clone());
     for index in targets {
         let name = state.combatants[index].name.clone();
         if state.combatants[index].is_dead() {
             log.log(format_args!("{name} is dead and cannot rest"));
             continue;
+        }
+        if let Some(prone_id) = &prone_condition {
+            let before = state.combatants[index].conditions.len();
+            state.combatants[index]
+                .conditions
+                .retain(|condition| !condition.condition.eq_ignore_ascii_case(prone_id));
+            if state.combatants[index].conditions.len() != before {
+                log.log(format_args!("{name} is no longer {prone_id}"));
+            }
         }
         match kind {
             RestKind::Short => {
@@ -1217,6 +1311,10 @@ pub fn rest_with_options(
                         .unwrap_or(1);
                     let next = level.saturating_sub(reduction);
                     set_exhaustion_level(state, index, next, "long rest", log)?;
+                }
+                if state.combatants[index].max_hp_reduction > 0 {
+                    state.combatants[index].max_hp_reduction = 0;
+                    log.log(format_args!("{name}'s HP maximum is restored"));
                 }
                 let max_hp = effective_max_hp(state, index);
                 let combatant = &mut state.combatants[index];

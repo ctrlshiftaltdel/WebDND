@@ -75,6 +75,14 @@ conditions:
     modifiers:
       - {applies: attack_roll, effect: advantage, consume: true}
     manual: "Help: advantage on next attack vs that enemy (or next check) before your next turn."
+  - id: helped-target
+    modifiers:
+      - {applies: incoming_attack, effect: advantage, consume: true}
+    manual: "Help (Attack): next attack roll made against this creature by an ally before the helper's next turn has advantage."
+  - id: helped-check
+    modifiers:
+      - {applies: check, effect: advantage, consume: true}
+    manual: "Help (Check): advantage on the next ability check before the helper's next turn."
   - id: concentrating
     manual: "Concentrating on a spell; CON save DC max(10, half damage) when damaged."
   - id: no-opportunity-attacks
@@ -93,5 +101,502 @@ conditions:
   - id: net-restrained
     implies: [restrained]
     manual: "Weighted net: action + DC 10 STR check frees self or a creature within reach; net AC 10, 12 HP."
+  - id: baned
+    modifiers:
+      - {applies: attack_roll, effect: penalty, value: "1d4"}
+      - {applies: save, effect: penalty, value: "1d4"}
+  - id: faerie-fire
+    modifiers:
+      - {applies: incoming_attack, effect: advantage}
+    manual: "Sheds dim light in 10 ft; cannot benefit from Invisible."
+  - id: shield-of-faith
+    modifiers:
+      - {applies: ac, effect: bonus, value: 2}
+  - id: guiding-bolt-lit
+    modifiers:
+      - {applies: incoming_attack, effect: advantage, consume: true}
+    manual: "Next attack roll made against this target before the end of caster's next turn has advantage."
+  - id: vicious-mockery-dis
+    modifiers:
+      - {applies: attack_roll, effect: disadvantage, consume: true}
+    manual: "Disadvantage on the next attack roll made before the end of its next turn."
+  # Protection from Energy helper conditions: one damage type each, chosen with
+  # `--option 1..5` (acid, cold, fire, lightning, thunder).
+  - id: energy-protection-acid
+    name: "resistance to acid"
+    modifiers:
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [acid]}}
+    manual: "Resistance to acid damage (Protection from Energy)."
+  - id: energy-protection-cold
+    name: "resistance to cold"
+    modifiers:
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [cold]}}
+    manual: "Resistance to cold damage (Protection from Energy)."
+  - id: energy-protection-fire
+    name: "resistance to fire"
+    modifiers:
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [fire]}}
+    manual: "Resistance to fire damage (Protection from Energy)."
+  - id: energy-protection-lightning
+    name: "resistance to lightning"
+    modifiers:
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [lightning]}}
+    manual: "Resistance to lightning damage (Protection from Energy)."
+  - id: energy-protection-thunder
+    name: "resistance to thunder"
+    modifiers:
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [thunder]}}
+    manual: "Resistance to thunder damage (Protection from Energy)."
+  - id: hypnotic-pattern-stupor
+    implies: [charmed, incapacitated]
+    flags: [speed_zero]
+    manual: "Hypnotic Pattern stupor; an ally can shake the creature free with an action, and any damage ends it (the damage end is automated)."
+  - id: slow-spell
+    flags: [speed_halved, no_reactions]
+    modifiers:
+      - {applies: ac, effect: bonus, value: -2}
+      - {applies: save, effect: bonus, value: -2, filter: {ability: [dex]}}
+    manual: "Slow spell: action/bonus-action choice, one attack per turn and the casting-interference clause are settled by the DM; the speed/AC/save/reaction parts are automated."
+  - id: stoneskin
+    modifiers:
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [bludgeoning, piercing, slashing]}}
+    manual: "Resistance to B/P/S. 2014 applies only to nonmagical attacks (manual); 2024 applies to all B/P/S."
+  - id: stinking-cloud-nausea
+    manual: "Stinking Cloud (2014): creature spends its action that turn retching and reeling (DM tracks action loss)."
+  - id: stinking-cloud-poisoned
+    implies: [poisoned]
+    manual: "Stinking Cloud (2024): Poisoned until end of current turn and cannot take an action or Bonus Action (DM enforces action/Bonus Action block)."
+  - id: regeneration-suppressed
+    name: Regeneration Suppressed
+    notes: "Suppresses start-of-turn Regeneration on the creature's next turn (cleared automatically when that turn begins)."
+  - id: raging
+    name: Raging
+    modifiers:
+      - {applies: check, effect: advantage, filter: {ability: [str]}}
+      - {applies: save, effect: advantage, filter: {ability: [str]}}
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [bludgeoning, piercing, slashing]}}
+      - {applies: damage_roll, effect: bonus, value: 2, filter: {attack_kind: [melee]}}
+    manual: "Barbarian Rage: advantage on STR checks/saves, resistance to B/P/S damage, +2 melee STR damage (+3 at L9, +4 at L16). Cannot cast or concentrate on spells while raging."
+  - id: reckless-attack
+    name: Reckless Attack
+    modifiers:
+      - {applies: attack_roll, effect: advantage, filter: {attack_kind: [melee]}}
+      - {applies: incoming_attack, effect: advantage}
+    duration_default: {until: start_of_source_next_turn}
+    manual: "Reckless Attack: advantage on melee STR attacks this turn; attack rolls against you have advantage until the start of your next turn."
   # Not an official condition: TalkDND bookkeeping marker. 2024 PHB: carrying,
   # dragging or pushing a creature/heavy load halves Speed (see LetsPlay/Rules/rulings.md).
+  # --- DMG Optional Rules helper conditions (Phase H3) ---
+  - id: morale-broken
+    name: Morale Broken
+    manual: "Morale broken (DMG optional rule): creature seeks to flee or surrender; AI prioritizes Disengage/Dash retreat."
+  - id: system-shock-shaken
+    name: System Shock (Shaken)
+    flags: [no_reactions]
+    modifiers:
+      - {applies: attack_roll, effect: disadvantage}
+      - {applies: check, effect: disadvantage}
+    duration_default: {until: end_of_target_next_turn}
+    manual: "System Shock (Massive Damage d10 6-7): cannot take reactions and has disadvantage on attack rolls and ability checks until the end of its next turn."
+  - id: system-shock-reeling
+    name: System Shock (Reeling)
+    flags: [no_reactions]
+    duration_default: {until: end_of_target_next_turn}
+    manual: "System Shock (Massive Damage d10 8-10): cannot take reactions until the end of its next turn."
+  # --- Batch 3 B5a L6-9 spell helper conditions ---
+  - id: power-word-stun-slowed
+    name: Power Word Stun (Speed 0)
+    flags: [speed_zero]
+    duration_default: {until: start_of_source_next_turn}
+    manual: "Power Word Stun (2024, >150 HP): Speed is 0 until the start of the caster's next turn."
+  - id: regenerating
+    name: Regenerating
+    triggers:
+      - on: start_of_turn
+        effects:
+          - heal:
+              dice: "1"
+              to: self
+    manual: "Regenerate: target regains 1 Hit Point at the start of each of its turns (10 HP per minute) for 1 hour; severed body parts regrow after 2 minutes."
+  # --- Batch 3 B5b L6-9 spell helper conditions ---
+  - id: eyebite-asleep
+    name: Eyebite (Asleep)
+    implies: [unconscious]
+    ends_on: [damage_taken]
+    manual: "Eyebite (Asleep): unconscious; wakes if it takes any damage or if another creature uses its action to shake the sleeper awake."
+  - id: eyebite-panicked
+    name: Eyebite (Panicked)
+    implies: [frightened]
+    manual: "Eyebite (Panicked): frightened of the caster; must Dash away on each of its turns, ending if it moves at least 60 ft away where it cannot see the caster (DM tracks Dash/route)."
+  - id: eyebite-sickened
+    name: Eyebite (Sickened)
+    modifiers:
+      - {applies: attack_roll, effect: disadvantage}
+      - {applies: check, effect: disadvantage}
+    manual: "Eyebite (2014, Sickened): disadvantage on attack rolls and ability checks; WIS save at the end of each of its turns to end."
+  # --- Wave B7 everyday combat buff/debuff helper conditions ---
+  - id: ray-of-frost-slowed
+    name: Ray of Frost (Slowed)
+    modifiers:
+      - {applies: speed, effect: bonus, value: -10}
+  - id: chill-touch-no-heal
+    name: Chill Touch (No Healing)
+    modifiers:
+      - {applies: healing_received, effect: immunity}
+  - id: divine-favor
+    name: Divine Favor
+    triggers:
+      - on: on_hit
+        when: {not: {is_spell: true}}
+        effects: [{damage: {dice: "1d4", type: radiant}}]
+  # --- Wave B8 combat buffs & control helper conditions ---
+  - id: blurred
+    name: Blurred
+    modifiers:
+      - {applies: incoming_attack, effect: disadvantage, when: {not: {attacker_has_blindsight_or_truesight: true}}}
+    manual: "Attack rolls against this creature have disadvantage unless the attacker doesn't rely on sight (Blindsight) or can see through illusions (Truesight)."
+  - id: longstrider
+    name: Longstrider
+    modifiers:
+      - {applies: speed, effect: bonus, value: 10}
+  - id: heroism
+    name: Heroism
+    immune_conditions: [frightened]
+    triggers:
+      - on: start_of_turn
+        effects:
+          - temp_hp:
+              dice: "{spell_mod}"
+              to: self
+    manual: "Immune to Frightened and gains temporary HP equal to the caster's spellcasting ability modifier at the start of each of its turns."
+  # --- Wave B9 battlefield control & protection helper conditions ---
+  - id: barkskin-16
+    name: Barkskin (AC 16)
+    modifiers:
+      - {applies: ac, effect: minimum, value: 16}
+    manual: "Target's AC can't be less than 16 (2014 Barkskin)."
+  - id: barkskin-17
+    name: Barkskin (AC 17)
+    modifiers:
+      - {applies: ac, effect: minimum, value: 17}
+    manual: "Target's AC can't be less than 17 (2024 Barkskin)."
+  - id: beacon-of-hope
+    name: Beacon of Hope
+    modifiers:
+      - {applies: save, effect: advantage, filter: {ability: [wis]}}
+      - {applies: death_save, effect: advantage}
+      - {applies: healing_received, effect: maximize}
+    manual: "Advantage on WIS saves and death saves, and regains the maximum HP possible from any healing."
+  - id: death-ward
+    name: Death Ward
+    prevent_drop_to_zero: true
+    manual: "First time the target would drop from >0 HP to 0 HP from damage, it drops to 1 HP instead and Death Ward ends; negates one instant-death effect and ends."
+  # --- Wave B10 combat enhancements & retaliation helper conditions ---
+  - id: fire-shield-warm
+    name: Fire Shield (Warm)
+    modifiers:
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [cold]}}
+    triggers:
+      - on: on_hit_taken
+        when: {all: [{attack_kind: melee}, {attacker_within: 5}]}
+        effects: [{damage: {dice: "2d8", type: fire}}]
+    manual: "Warm Shield: resistance to cold damage; melee attackers within 5 ft take 2d8 fire damage on hit."
+  - id: fire-shield-chill
+    name: Fire Shield (Chill)
+    modifiers:
+      - {applies: damage_taken, effect: resistance, filter: {damage_type: [fire]}}
+    triggers:
+      - on: on_hit_taken
+        when: {all: [{attack_kind: melee}, {attacker_within: 5}]}
+        effects: [{damage: {dice: "2d8", type: cold}}]
+    manual: "Chill Shield: resistance to fire damage; melee attackers within 5 ft take 2d8 cold damage on hit."
+  - id: freedom-of-movement
+    name: Freedom of Movement
+    immune_conditions: [paralyzed, restrained]
+    ignore_difficult_terrain: true
+    manual: "Movement ignores difficult terrain; immune to Paralyzed and Restrained. Nonmagical restraint escape (5 ft movement), magical speed-reduction immunity, and swim/underwater clauses are DM-adjudicated."
+  - id: magic-weapon-1
+    name: Magic Weapon (+1)
+    modifiers:
+      - {applies: attack_roll, effect: bonus, value: 1, when: {not: {is_spell: true}}}
+      - {applies: damage_roll, effect: bonus, value: 1, when: {not: {is_spell: true}}}
+  - id: magic-weapon-2
+    name: Magic Weapon (+2)
+    modifiers:
+      - {applies: attack_roll, effect: bonus, value: 2, when: {not: {is_spell: true}}}
+      - {applies: damage_roll, effect: bonus, value: 2, when: {not: {is_spell: true}}}
+  - id: magic-weapon-3
+    name: Magic Weapon (+3)
+    modifiers:
+      - {applies: attack_roll, effect: bonus, value: 3, when: {not: {is_spell: true}}}
+      - {applies: damage_roll, effect: bonus, value: 3, when: {not: {is_spell: true}}}
+  - id: enfeebled-2014
+    name: Enfeebled (2014)
+    modifiers:
+      - {applies: damage_roll, effect: half, filter: {ability: [str]}, when: {not: {is_spell: true}}}
+    manual: "Deals only half damage with STR-based weapon attacks; CON save at end of each turn to end."
+  - id: enfeebled-2024-pass
+    name: Enfeebled (Next Attack Disadvantage)
+    ends_on: [own_attack]
+    modifiers:
+      - {applies: attack_roll, effect: disadvantage, consume: true}
+    manual: "Disadvantage on next attack roll until start of caster's next turn."
+  - id: enfeebled-2024
+    name: Enfeebled (2024)
+    modifiers:
+      - {applies: damage_roll, effect: penalty, value: "1d8"}
+      - {applies: attack_roll, effect: disadvantage, filter: {ability: [str]}}
+      - {applies: save, effect: disadvantage, filter: {ability: [str]}}
+      - {applies: check, effect: disadvantage, filter: {ability: [str]}}
+    manual: "Disadvantage on STR-based D20 Tests and subtracts 1d8 from all damage rolls; CON save at end of each turn to end."
+  - id: hasted
+    name: Hasted
+    speed_doubled: true
+    on_remove_condition: haste-lethargic
+    modifiers:
+      - {applies: ac, effect: bonus, value: 2}
+      - {applies: save, effect: advantage, filter: {ability: [dex]}}
+    manual: "Speed doubled, +2 AC, advantage on DEX saves, plus 1 extra Haste action (1 weapon attack / Dash / Disengage / Hide / Utilize, DM-tracked). When Haste ends, target suffers Haste Lethargy."
+  - id: haste-lethargic
+    name: Haste Lethargy
+    implies: [incapacitated]
+    flags: [speed_zero]
+    duration_default: {until: end_of_target_next_turn}
+    manual: "Wave of lethargy after Haste ends: incapacitated and speed 0 until the end of the target's next turn."
+  # --- Wave B11 tactical utility & protection helper conditions ---
+  - id: protection-from-evil-and-good
+    name: Protection from Evil and Good
+    immune_conditions_from_types:
+      - conditions: [charmed, frightened]
+        creature_types: [aberration, celestial, elemental, fey, fiend, undead]
+    modifiers:
+      - {applies: incoming_attack, effect: disadvantage, when: {attacker_creature_type: [aberration, celestial, elemental, fey, fiend, undead]}}
+    manual: "Aberrations, celestials, elementals, fey, fiends, and undead have disadvantage on attacks against this creature and cannot charm or frighten it (possession immunity and advantage on saves vs pre-existing effects are DM-adjudicated)."
+  - id: hunters-mark-2014
+    name: Hunter's Mark (2014)
+    modifiers:
+      - {applies: check, effect: advantage, filter: {skill: [perception, survival]}}
+    triggers:
+      - on: on_hit
+        when: {all: [{linked_is_target: true}, {not: {is_spell: true}}]}
+        effects: [{damage: {dice: "1d6", type: weapon}}]
+    manual: "Extra 1d6 weapon damage on weapon hits against the marked quarry; advantage on Perception/Survival checks to find it."
+  - id: hunters-mark-2024
+    name: Hunter's Mark (2024)
+    modifiers:
+      - {applies: check, effect: advantage, filter: {skill: [perception, survival]}}
+    triggers:
+      - on: on_hit
+        when: {linked_is_target: true}
+        effects: [{damage: {dice: "1d6", type: force}}]
+    manual: "Extra 1d6 Force damage on attack hits against the marked quarry; advantage on Perception/Survival checks to find it."
+  - id: enhance-ability-str
+    name: Enhance Ability (STR)
+    modifiers:
+      - {applies: check, effect: advantage, filter: {ability: [str]}}
+  - id: enhance-ability-dex
+    name: Enhance Ability (DEX)
+    modifiers:
+      - {applies: check, effect: advantage, filter: {ability: [dex]}}
+  - id: enhance-ability-con
+    name: Enhance Ability (CON)
+    modifiers:
+      - {applies: check, effect: advantage, filter: {ability: [con]}}
+  - id: enhance-ability-int
+    name: Enhance Ability (INT)
+    modifiers:
+      - {applies: check, effect: advantage, filter: {ability: [int]}}
+  - id: enhance-ability-wis
+    name: Enhance Ability (WIS)
+    modifiers:
+      - {applies: check, effect: advantage, filter: {ability: [wis]}}
+  - id: enhance-ability-cha
+    name: Enhance Ability (CHA)
+    modifiers:
+      - {applies: check, effect: advantage, filter: {ability: [cha]}}
+  - id: pass-without-trace
+    name: Pass without Trace
+    modifiers:
+      - {applies: check, effect: bonus, value: 10, filter: {skill: [stealth]}}
+    manual: "+10 bonus to Dexterity (Stealth) checks while within the 30-foot concealing aura; leaves no tracks."
+  - id: silenced
+    name: Silenced
+    implies: [deafened]
+    blocks_verbal_spells: true
+    modifiers:
+      - {applies: damage_taken, effect: immunity, filter: {damage_type: [thunder]}}
+    manual: "Inside a Silence sphere: deafened, immune to thunder damage, and cannot cast spells with a verbal component."
+  - id: flying-spell
+    name: Fly (60 ft)
+    fly_speed_ft: 60
+    hover: false
+    manual: "Gains a 60-foot flying speed; falls if still aloft when the spell ends unless able to stop the fall."
+  - id: flying-spell-hover
+    name: Fly (60 ft, Hover)
+    fly_speed_ft: 60
+    hover: true
+    manual: "Gains a 60-foot Fly Speed and can hover; falls if still aloft when the spell ends unless able to stop the fall."
+  - id: expeditious-retreat
+    name: Expeditious Retreat
+    manual: "Can take the Dash action as a Bonus Action on each turn via `--sustain` while concentrating."
+  - id: jump-2014
+    name: Jump (x3)
+    manual: "Jump distance is tripled for the duration."
+  - id: jump-2024
+    name: Jump (30 ft)
+    manual: "Once on each turn, can spend 10 feet of movement to jump up to 30 feet."
+  - id: enlarged
+    name: Enlarged
+    size_delta: 1
+    modifiers:
+      - {applies: check, effect: advantage, filter: {ability: [str]}}
+      - {applies: save, effect: advantage, filter: {ability: [str]}}
+      - {applies: damage_roll, effect: bonus, value: "1d4", when: {not: {is_spell: true}}}
+    manual: "Size increases by one category; Advantage on STR checks and STR saves; +1d4 damage on weapon/unarmed hits."
+  - id: reduced
+    name: Reduced
+    size_delta: -1
+    modifiers:
+      - {applies: check, effect: disadvantage, filter: {ability: [str]}}
+      - {applies: save, effect: disadvantage, filter: {ability: [str]}}
+      - {applies: damage_roll, effect: penalty, value: "1d4", min_total: 1, when: {not: {is_spell: true}}}
+    manual: "Size decreases by one category; Disadvantage on STR checks and STR saves; -1d4 damage (min 1) on weapon/unarmed hits."
+  - id: mirror-image-2014
+    name: Mirror Image (2014)
+    mirror_duplicates:
+      count: 3
+      mode: {kind: pre_roll_d20, thresholds: [11, 8, 6], ac_base: 10}
+    manual: "3 illusory duplicates; d20 >= 6/8/11 redirects attacks to a duplicate (AC 10 + DEX mod), destroyed on hit; blindsight/truesight/blinded attackers unaffected."
+  - id: mirror-image-2024
+    name: Mirror Image (2024)
+    mirror_duplicates:
+      count: 3
+      mode: {kind: on_hit_d6, min_die: 3}
+    manual: "3 illusory duplicates; on a hit, roll 1d6 per remaining duplicate and redirect/destroy one on any 3+; blindsight/truesight/blinded attackers unaffected."
+  - id: feather-fall
+    name: Feather Fall
+    negate_fall_damage: true
+    manual: "Descends at 60 feet per round; takes no falling damage and lands safely on its feet, ending the effect."
+  - id: spider-climb
+    name: Spider Climb
+    climb_speed_equals_walk: true
+    manual: "Gains a Climb Speed equal to walking Speed and can move across vertical surfaces and ceilings hands-free."
+  - id: warding-bond
+    name: Warding Bond
+    share_damage_with_source: true
+    max_source_distance_ft: 60
+    unique_per_source: true
+    modifiers:
+      - {applies: ac, effect: bonus, value: 1}
+      - {applies: save, effect: bonus, value: 1}
+      - {applies: damage_taken, effect: resistance}
+    manual: "+1 AC, +1 saving throws, and Resistance to all damage while within 60 ft of caster; caster takes equal damage whenever holder takes damage."
+  - id: banished
+    name: Banished
+    implies: [incapacitated]
+    untargetable: true
+    manual: "Removed to a harmless demiplane (or home plane) for the duration: Incapacitated and untargetable until the spell ends."
+  - id: shillelagh-2014
+    name: Shillelagh (2014)
+    weapon_enchant:
+      use_spellcasting_ability: true
+      damage_die: "1d8"
+      weapons: [club, quarterstaff]
+    manual: "Club or quarterstaff uses spellcasting ability for melee attack/damage rolls, deals 1d8 magical bludgeoning damage."
+  - id: shillelagh-2024
+    name: Shillelagh (2024)
+    weapon_enchant:
+      use_spellcasting_ability: true
+      damage_die: "1d8"
+      dice_by_character_level: {5: "1d10", 11: "1d12", 17: "2d6"}
+      weapons: [club, quarterstaff]
+    manual: "Club or quarterstaff uses spellcasting ability for melee attack/damage rolls, scaling 1d8/1d10/1d12/2d6."
+  - id: shillelagh-2024-force
+    name: Shillelagh (2024, Force)
+    weapon_enchant:
+      use_spellcasting_ability: true
+      damage_die: "1d8"
+      dice_by_character_level: {5: "1d10", 11: "1d12", 17: "2d6"}
+      damage_type: force
+      weapons: [club, quarterstaff]
+    manual: "Club or quarterstaff uses spellcasting ability for melee attack/damage rolls, dealing scaling 1d8/1d10/1d12/2d6 Force damage."
+  - id: heat-metal-disadv
+    name: Heat Metal (Disadvantage)
+    modifiers:
+      - {applies: attack_roll, effect: disadvantage}
+      - {applies: check, effect: disadvantage}
+    manual: "Disadvantage on attack rolls and ability checks until the start of the caster's next turn."
+  - id: bestow-curse-attack
+    name: Bestow Curse (Attacks)
+    modifiers:
+      - {applies: attack_roll, effect: disadvantage}
+    manual: "Disadvantage on attack rolls against the caster while cursed."
+  - id: bestow-curse-checks-saves
+    name: Bestow Curse (Checks & Saves)
+    modifiers:
+      - {applies: check, effect: disadvantage}
+      - {applies: save, effect: disadvantage}
+    manual: "Disadvantage on ability checks and saving throws for the chosen ability while cursed."
+  - id: bestow-curse-turn
+    name: Bestow Curse (Wasted Action)
+    triggers:
+      - on: start_of_turn
+        effects: [{note: "Bestow Curse: make a Wisdom saving throw or waste this turn's action (2014: do nothing; 2024: forced to take Dodge)."}]
+    manual: "At the start of each turn, must succeed on a WIS save or lose the turn's action (2014) / take Dodge (2024)."
+  - id: bestow-curse-necrotic
+    name: Bestow Curse (Necrotic)
+    manual: "Caster's attacks and spells deal an extra 1d8 necrotic damage to this target while cursed."
+  - id: bestow-curse-rider
+    name: Bestow Curse (Caster Rider)
+    triggers:
+      - on: on_hit
+        when: {linked_is_target: true}
+        effects: [{damage: {dice: "1d8", type: necrotic}}]
+    manual: "Deals an extra 1d8 necrotic damage on hits against the cursed target."
+  - id: confused-2014
+    name: Confused (2014)
+    flags: [no_reactions]
+    triggers:
+      - on: start_of_turn
+        effects: [{note: "Confusion (2014): roll 1d10 (1: random move + no action; 2-6: no move/action; 7-8: melee attack random adjacent; 9-10: act normally)."}]
+    manual: "Cannot take reactions; rolls 1d10 at start of turn for behavior; repeats WIS save at end of turn."
+  - id: confused-2024
+    name: Confused (2024)
+    flags: [no_reactions, no_bonus_actions]
+    triggers:
+      - on: start_of_turn
+        effects: [{note: "Confusion (2024): roll 1d10 (1: random d4 move + no action; 2-6: no move/action; 7-8: melee attack random in reach; 9-10: choose behavior)."}]
+    manual: "Cannot take Bonus Actions or Reactions; rolls 1d10 at start of turn for behavior; repeats WIS save at end of turn."
+  - id: resilient-sphere
+    name: Resilient Sphere
+    flags: [speed_halved]
+    untargetable: true
+    cannot_target_others: true
+    manual: "Enclosed in an impervious force sphere: untargetable from outside, cannot harm/target creatures outside, moves at half speed; destroyed by Disintegrate."
+  # --- Phase J2.1 final combat spells wave helper conditions ---
+  - id: hideous-laughter
+    name: Hideous Laughter
+    implies: [prone, incapacitated]
+    manual: "Prone, Incapacitated, and cannot stand up; repeats WIS save at the end of each turn and with advantage whenever it takes damage."
+  - id: blinking-2014
+    name: Blinking (2014)
+    triggers:
+      - on: end_of_turn
+        effects:
+          - note: "Blink (2014): roll 1d20; on 11+ vanish to the Ethereal Plane until the start of your next turn (return to an unoccupied space within 10 ft)."
+    manual: "At the end of each turn roll 1d20 (11+ shifts to the Ethereal Plane until the start of your next turn)."
+  - id: blinking-2024
+    name: Blinking (2024)
+    triggers:
+      - on: end_of_turn
+        effects:
+          - note: "Blink (2024): roll 1d6; on 4-6 vanish to the Ethereal Plane until the start of your next turn (return to an unoccupied space within 10 ft)."
+    manual: "At the end of each turn roll 1d6 (4-6 shifts to the Ethereal Plane until the start of your next turn)."
+  - id: true-strike-2014
+    name: True Strike (2014)
+    modifiers:
+      - {applies: attack_roll, effect: advantage, consume: true}
+    manual: "Advantage on your first attack roll against the targeted creature on your next turn."
+  - id: starry-wisp-lit
+    name: Starry Wisp (Lit)
+    manual: "Emits Dim Light in a 10-foot radius and cannot benefit from the Invisible condition until the end of the caster's next turn."

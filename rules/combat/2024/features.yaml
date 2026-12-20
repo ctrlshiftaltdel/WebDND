@@ -25,8 +25,7 @@ abilities:
     effects:
       - choice: [[{basic_action: dash}], [{basic_action: disengage}], [{basic_action: hide}]]
     ai: {role: defense}
-    source: "PHB 2024 Rogue (Dash, Disengage, or Hide as a Bonus Action)"
-    todo: ["2024 PHB grants Cunning Action at Rogue 2; Rina's sheet (level 1) lists it"]
+    source: "SRD 5.2.1 Rogue L2: Dash, Disengage, or Hide as a Bonus Action"
   - id: second-wind
     name: Second Wind
     tags: [fighter, heal]
@@ -35,7 +34,7 @@ abilities:
     target: {type: self}
     effects: [{heal: {dice: "1d10+{level}"}}]
     ai: {role: self_heal}
-    source: "PHB 2024 Fighter L1: Bonus Action, regain 1d10 + Fighter level HP"
+    source: "SRD 5.2.1 Fighter L1: Bonus Action, regain 1d10 + Fighter level HP"
   - id: fighting-style-defense
     name: "Fighting Style: Defense"
     tags: [feat]
@@ -47,10 +46,375 @@ abilities:
     activation: passive
     modifiers:
       - {applies: healing_done, effect: bonus, value: "2+{slot_level}", when: {all: [{is_spell: true}, {slot_level_min: 1}]}}
-    source: "PHB 2024 Life Domain: +2 + slot level HP when a slot spell restores HP"
-    todo: ["PHB 2024 grants Disciple of Life at Cleric 3; Sera's sheet (level 1) has it (2014-style)"]
+    source: "SRD 5.2.1 Life Domain L3: +2 + slot level HP when a slot spell restores HP"
   - id: heroic-inspiration
     name: Heroic Inspiration
     tags: [species]
     activation: free
     manual: "Reroll any die immediately after rolling it (once per Heroic Inspiration). Use `roll` again manually."
+  - id: rage
+    name: Rage
+    tags: [barbarian]
+    activation: bonus
+    cost: {resource: rage, amount: 1}
+    target: {type: self}
+    effects: [{apply_condition: {condition: raging, to: self, duration: {minutes: 10}}}]
+    ai: {role: buff}
+    source: "SRD 5.2.1 Barbarian L1: Bonus Action, up to 10 minutes (maintain each round); advantage on STR checks/saves, +2 melee/thrown STR damage (+3 L9, +4 L16), resistance to B/P/S damage"
+  - id: reckless-attack
+    name: Reckless Attack
+    tags: [barbarian]
+    activation: free
+    target: {type: self}
+    effects: [{apply_condition: {condition: reckless-attack, to: self, duration: {until: start_of_source_next_turn}}}]
+    ai: {role: buff}
+    source: "SRD 5.2.1 Barbarian L2: gain Advantage on STR attack rolls until start of next turn, but attack rolls against you also have Advantage"
+  - id: action-surge
+    name: Action Surge
+    tags: [fighter]
+    activation: free
+    cost: {resource: action-surge, amount: 1}
+    target: {type: self}
+    effects: [{grant_action: {resource: action, count: 1, exclude_tags: [magic, spell]}}]
+    ai: {role: buff}
+    source: "SRD 5.2.1 Fighter L2: take one additional action on your turn, except the Magic action"
+  - id: tactical-shift
+    name: Tactical Shift
+    tags: [fighter]
+    activation: bonus
+    cost: {resource: second-wind, amount: 1}
+    target: {type: self}
+    effects:
+      - heal: {dice: "1d10+{level}"}
+      - basic_action: disengage
+    ai: {role: defense}
+    source: "SRD 5.2.1 Fighter L5: when you activate Second Wind, you can move up to half your Speed without provoking Opportunity Attacks"
+  - id: indomitable
+    name: Indomitable
+    tags: [fighter]
+    activation: free
+    cost: {resource: indomitable, amount: 1}
+    target: {type: self}
+    effects: [{note: "Indomitable (2024): reroll a failed saving throw with a bonus equal to your Fighter level."}]
+    ai: {role: defense}
+    source: "SRD 5.2.1 Fighter L9: if you fail a saving throw, you can reroll it with a bonus equal to your Fighter level"
+  - id: paladin-smite
+    name: "Paladin's Smite"
+    tags: [paladin]
+    activation: bonus
+    cost: {resource: spell-slot-1, amount: 1}
+    slot_level: 1
+    slot_scale: {per_level_dice: 1d8}
+    target: {type: creature, side: enemy}
+    effects:
+      - damage: {dice: "2d8", type: radiant}
+      - if:
+          when: {target_creature_type: [undead, fiend]}
+          then: [{damage: {dice: "1d8", type: radiant}}]
+    ai: {role: damage}
+    source: "SRD 5.2.1 Paladin L2: Bonus Action immediately after hitting with a melee weapon or Unarmed Strike (casts Divine Smite; 2d8 radiant, +1d8 per slot above 1st, +1d8 vs undead/fiend)"
+  - id: lay-on-hands
+    name: Lay on Hands
+    tags: [paladin, heal]
+    activation: bonus
+    cost: {resource: lay-on-hands, amount: 5, variable: true, min_amount: 1}
+    range: 5
+    target: {type: creature, side: ally}
+    effects:
+      - choice:
+          - [{heal: {dice: "{amount}"}}]
+          - [{remove_condition: {condition: poisoned, from: target}}]
+    ai: {role: heal}
+    source: "SRD 5.2.1 Paladin L1: Bonus Action, touch a creature to restore HP from your pool (5 x Paladin level) or spend 5 HP to remove Poisoned"
+  - id: aura-of-protection
+    name: Aura of Protection
+    tags: [paladin, aura]
+    activation: passive
+    aura:
+      radius_ft: 10
+      include_self: true
+      side: ally
+      active_while_conscious: true
+      modifiers:
+        - {applies: save, effect: bonus, value: "{cha}", min_value: 1}
+    source: "SRD 5.2.1 Paladin L6: you and allies in a 10-foot Emanation add your CHA modifier (minimum +1) to saving throws while you are not Incapacitated"
+  - id: aura-of-courage
+    name: Aura of Courage
+    tags: [paladin, aura]
+    activation: passive
+    aura:
+      radius_ft: 10
+      include_self: true
+      side: ally
+      active_while_conscious: true
+      condition_immunities: [frightened]
+    source: "SRD 5.2.1 Paladin L10: you and allies in your Aura of Protection have Immunity to the Frightened condition"
+  - id: flurry-of-blows
+    name: Flurry of Blows
+    tags: [monk]
+    activation: bonus
+    cost: {resource: focus-points, amount: 1}
+    target: {type: self}
+    effects: [{grant_action: {resource: unarmed_strike, count: 2, count_at_level: {10: 3}, require_attack_action: false}}]
+    ai: {role: damage}
+    source: "SRD 5.2.1 Monk L2: spend 1 Focus Point to make two Unarmed Strikes as a Bonus Action (three from L10)"
+  - id: deflect-attacks
+    name: Deflect Attacks
+    tags: [monk]
+    activation: reaction
+    target: {type: self}
+    triggers:
+      - on: on_damage_taken
+        reaction: true
+        effects: [{reduce_damage: {dice: "1d10+{dex}+{level}", damage_types: [bludgeoning, piercing, slashing], ranged_only: false, attack_only: true}}]
+    source: "SRD 5.2.1 Monk L3: Reaction when an attack roll hits you and its damage includes Bludgeoning, Piercing, or Slashing damage to reduce the damage by 1d10 + DEX modifier + Monk level"
+  - id: stunning-strike
+    name: Stunning Strike
+    tags: [monk]
+    activation: free
+    cost: {resource: focus-points, amount: 1}
+    range: 5
+    target: {type: creature, side: enemy}
+    effects:
+      - save:
+          ability: con
+          dc: "8+{wis}+{prof}"
+          on_fail:
+            - apply_condition: {condition: stunned, to: target, duration: {until: start_of_source_next_turn}}
+          on_success:
+            - note: "Stunning Strike (2024 save success): target's Speed is halved until the start of your next turn, and the next attack roll made against the target before then has Advantage."
+    ai: {role: control}
+    source: "SRD 5.2.1 Monk L5: once per turn, spend 1 Focus Point on melee hit; target makes CON save or is Stunned until start of your next turn (on success, Speed halved and next attack has Advantage)"
+  - id: patient-defense
+    name: Patient Defense
+    tags: [monk]
+    activation: bonus
+    cost: {resource: focus-points, amount: 1}
+    target: {type: self}
+    effects: [{basic_action: disengage}, {basic_action: dodge}]
+    ai: {role: defense}
+    source: "SRD 5.2.1 Monk L2: Disengage as a Bonus Action, or spend 1 Focus Point to take both Disengage and Dodge as a Bonus Action"
+  - id: step-of-the-wind
+    name: Step of the Wind
+    tags: [monk]
+    activation: bonus
+    cost: {resource: focus-points, amount: 1}
+    target: {type: self}
+    effects: [{basic_action: dash}, {basic_action: disengage}]
+    ai: {role: defense}
+    source: "SRD 5.2.1 Monk L2: Dash as a Bonus Action, or spend 1 Focus Point to take both Disengage and Dash and double jump distance for the turn"
+  - id: uncanny-dodge
+    name: Uncanny Dodge
+    tags: [rogue]
+    activation: reaction
+    target: {type: self}
+    triggers:
+      - on: on_damage_taken
+        reaction: true
+        when: {can_see_attacker: true}
+        effects: [{reduce_damage: {half: true, attack_only: true}}]
+    source: "SRD 5.2.1 Rogue L5: Reaction when an attacker you can see hits you with an attack roll to halve the attack's damage"
+  - id: cunning-strike
+    name: Cunning Strike
+    tags: [rogue]
+    activation: free
+    target: {type: creature, side: enemy}
+    effects:
+      - choice:
+          - - save:
+                ability: con
+                dc: "8+{dex}+{prof}"
+                on_fail:
+                  - apply_condition: {condition: poisoned, to: target, duration: {minutes: 1}, save_ends: {ability: con, dc: "8+{dex}+{prof}", at: end_of_turn}}
+          - - save:
+                ability: dex
+                dc: "8+{dex}+{prof}"
+                on_fail:
+                  - apply_condition: {condition: prone, to: target, duration: {permanent: true}}
+          - - basic_action: disengage
+    ai: {role: control}
+    source: "SRD 5.2.1 Rogue L5: forgo 1d6 Sneak Attack dice to add Poison (CON save), Trip (DEX save), or Withdraw (Disengage/move)"
+  - id: brutal-strike
+    name: Brutal Strike
+    tags: [barbarian]
+    activation: free
+    target: {type: creature, side: enemy}
+    effects:
+      - damage: {dice: "1d10", type: weapon}
+      - choice:
+          - [{forced_move: {distance: 15, direction: away}}]
+          - [{note: "Hamstring Blow: target's Speed is reduced by 15 feet until the start of your next turn."}]
+    ai: {role: damage}
+    source: "SRD 5.2.1 Barbarian L9: forgo Advantage on a STR attack to deal +1d10 damage and apply Forceful Blow (15 ft push) or Hamstring Blow (-15 ft Speed)"
+  - id: metamagic-quickened-spell
+    name: "Metamagic: Quickened Spell"
+    tags: [sorcerer, metamagic]
+    activation: passive
+    cost: {resource: sorcery-points, amount: 2}
+    metamagic: quickened
+    source: "SRD 5.2.1 Sorcerer L2: spend 2 Sorcery Points to change a spell with casting time of an Action to a Bonus Action"
+  - id: metamagic-subtle-spell
+    name: "Metamagic: Subtle Spell"
+    tags: [sorcerer, metamagic]
+    activation: passive
+    cost: {resource: sorcery-points, amount: 1}
+    metamagic: subtle
+    source: "SRD 5.2.1 Sorcerer L2: spend 1 Sorcery Point to cast a spell without Verbal, Somatic, or non-costly Material components"
+  - id: metamagic-empowered-spell
+    name: "Metamagic: Empowered Spell"
+    tags: [sorcerer, metamagic]
+    activation: passive
+    cost: {resource: sorcery-points, amount: 1}
+    metamagic: empowered
+    source: "SRD 5.2.1 Sorcerer L2: spend 1 Sorcery Point to reroll up to CHA modifier (minimum 1) damage dice"
+  - id: bardic-inspiration
+    name: Bardic Inspiration
+    tags: [bard]
+    activation: bonus
+    cost: {resource: bardic-inspiration, amount: 1}
+    range: 60
+    target: {type: creature, side: ally}
+    effects:
+      - grant_bonus_die:
+          id: bardic-inspiration
+          die: 1d6
+          die_by_level: {1: 1d6, 5: 1d8, 10: 1d10, 15: 1d12}
+          to: target
+          duration_minutes: 60
+    ai: {role: buff}
+    source: "SRD 5.2.1 Bard L1: Bonus Action, one creature within 60 ft gains a Bardic Inspiration die usable within 1 hour"
+  # Extra Attack is a passive feat: the engine takes the maximum `extra_attacks`
+  # across the creature's passive features, so Extra Attack from two classes
+  # (multiclassing) does not stack.
+  - id: extra-attack
+    name: Extra Attack
+    tags: [class]
+    activation: passive
+    extra_attacks: 1
+    source: "SRD 5.2.1 Fighter L5, Barbarian L5, Monk L5, Paladin L5, Ranger L5: attack twice instead of once whenever you take the Attack action on your turn"
+  - id: two-extra-attacks
+    name: Two Extra Attacks
+    tags: [class]
+    activation: passive
+    extra_attacks: 2
+    source: "SRD 5.2.1 Fighter L11: attack three times instead of once whenever you take the Attack action on your turn"
+  - id: three-extra-attacks
+    name: Three Extra Attacks
+    tags: [class]
+    activation: passive
+    extra_attacks: 3
+    source: "SRD 5.2.1 Fighter L20: attack four times instead of once whenever you take the Attack action on your turn"
+  # Top 15 Feats (2024 rules).
+  - id: feat-alert
+    name: Alert
+    tags: [feat, origin-feat]
+    activation: passive
+    modifiers:
+      - {applies: initiative, effect: bonus, value: "{prof}"}
+    manual: "2024 Alert (Origin Feat): add Proficiency Bonus to Initiative rolls; immediately after rolling Initiative, you can swap your Initiative with one willing ally."
+    source: "SRD 5.2.1 Alert: add Proficiency Bonus to Initiative; may swap Initiative with one willing ally"
+  - id: feat-tough
+    name: Tough
+    tags: [feat, origin-feat]
+    activation: passive
+    manual: "2024 Tough (Origin Feat): +2 max HP per character level (derived on character sheet)."
+    source: "SRD 5.2.1 Tough: HP maximum increases by 2 per level"
+  - id: feat-lucky
+    name: Lucky
+    tags: [feat, origin-feat]
+    activation: free
+    cost: {resource: luck-points, amount: 1}
+    target: {type: self}
+    effects: [{note: "Lucky (2024): spend 1 Luck Point to gain Advantage on a d20 Test or impose Disadvantage on an attack roll made against you."}]
+    source: "PHB 2024 Lucky (Origin Feat): Luck Points equal to Proficiency Bonus per Long Rest; spend 1 for Advantage on a d20 Test or Disadvantage on an incoming attack"
+  - id: feat-musician
+    name: Musician
+    tags: [feat, origin-feat]
+    activation: passive
+    manual: "2024 Musician (Origin Feat): proficiency with 3 musical instruments; after finishing a Short or Long Rest, grant Heroic Inspiration to up to PB allies who hear you play."
+    source: "PHB 2024 Musician (Origin Feat): grant Heroic Inspiration to up to PB allies after a Short or Long Rest"
+  - id: feat-savage-attacker
+    name: Savage Attacker
+    tags: [feat, origin-feat]
+    activation: passive
+    modifiers:
+      - {applies: damage_roll, effect: advantage, once_per: turn}
+    source: "SRD 5.2.1 Savage Attacker (Origin Feat): once per turn when you hit a target with a weapon, roll the weapon's damage dice twice and use either roll"
+  - id: feat-tavern-brawler
+    name: Tavern Brawler
+    tags: [feat, origin-feat]
+    activation: passive
+    manual: "2024 Tavern Brawler (Origin Feat): Unarmed Strike deals 1d4 + STR, reroll 1s on Unarmed Strike damage, improvised weapon proficiency, and once per turn push target 5 ft on Unarmed Strike hit."
+    source: "PHB 2024 Tavern Brawler (Origin Feat)"
+  - id: feat-war-caster
+    name: War Caster
+    tags: [feat]
+    activation: passive
+    modifiers:
+      - {applies: save, effect: advantage, filter: {ability: [con], tags: [concentration]}}
+    manual: "2024 War Caster: +1 INT/WIS/CHA, Advantage on CON saves to maintain Concentration, Reactive Spell OA, and perform Somatic components with weapons or shield."
+    source: "PHB 2024 War Caster: Advantage on Concentration CON saves, Reactive Spell, Somatic Components"
+  - id: feat-great-weapon-master
+    name: Great Weapon Master
+    tags: [feat]
+    activation: passive
+    modifiers:
+      - {applies: damage_roll, effect: bonus, value: "{prof}", when: {all: [{attack_kind: melee}, {attack_has_property: [heavy]}]}}
+    manual: "2024 Great Weapon Master: +1 STR; Heavy Weapon Mastery adds Proficiency Bonus to damage with Heavy weapons on the Attack action; Hew grants a Bonus Action melee attack on crit or reducing a creature to 0 HP."
+    source: "PHB 2024 Great Weapon Master: +PB damage with Heavy weapons; Hew bonus-action attack on crit or kill"
+  - id: feat-sharpshooter
+    name: Sharpshooter
+    tags: [feat]
+    activation: passive
+    modifiers:
+      - {applies: attack_roll, effect: ignore_cover, filter: {attack_kind: [ranged]}}
+    manual: "2024 Sharpshooter: +1 DEX; ranged weapon attacks ignore Half and Three-Quarters Cover, incur no Disadvantage from adjacent enemies or Long Range."
+    source: "PHB 2024 Sharpshooter: ignore Half/Three-Quarters Cover, no close-quarters or long-range Disadvantage"
+  - id: feat-sentinel
+    name: Sentinel
+    tags: [feat]
+    activation: passive
+    manual: "2024 Sentinel: +1 STR/DEX; OA hit reduces target Speed to 0 (apply sentinel-halted); Guardian reaction when adjacent creature Disengages or attacks another target."
+    source: "PHB 2024 Sentinel"
+  - id: feat-polearm-master
+    name: Polearm Master
+    tags: [feat]
+    activation: bonus
+    range: 10
+    target: {type: creature, side: enemy}
+    effects:
+      - attack:
+          to_hit: "{str}+{prof}"
+          kind: melee
+          damage: [{dice: "1d4+{str}", type: bludgeoning}]
+    ai: {role: damage}
+    source: "PHB 2024 Polearm Master: +1 STR/DEX; Bonus Action Pole Strike (1d4 + STR bludgeoning) after Attack action with Quarterstaff/Spear/Heavy+Reach weapon; Reactive Strike when creature enters reach"
+  - id: feat-resilient
+    name: Resilient
+    tags: [feat]
+    activation: passive
+    manual: "2024 Resilient: +1 to chosen ability score and saving throw proficiency in that ability (already reflected on character sheet)."
+    source: "PHB 2024 Resilient"
+  - id: feat-speedy
+    name: Speedy
+    tags: [feat]
+    activation: passive
+    modifiers:
+      - {applies: speed, effect: bonus, value: 10}
+    manual: "2024 Speedy: +1 DEX/CON; +10 ft Speed; Dash ignores Difficult Terrain; Opportunity Attacks against you have Disadvantage."
+    source: "PHB 2024 Speedy: +10 ft Speed, Dash ignores Difficult Terrain, OAs against you have Disadvantage"
+  - id: feat-heavy-armor-master
+    name: Heavy Armor Master
+    tags: [feat]
+    activation: passive
+    modifiers:
+      - {applies: damage_taken, effect: penalty, value: "{prof}", filter: {damage_type: [bludgeoning, piercing, slashing]}}
+    source: "PHB 2024 Heavy Armor Master: +1 CON/STR; while wearing Heavy Armor, reduce Bludgeoning, Piercing, and Slashing damage taken from attacks by your Proficiency Bonus"
+  - id: feat-spell-sniper
+    name: Spell Sniper
+    tags: [feat]
+    activation: passive
+    modifiers:
+      - {applies: attack_roll, effect: ignore_cover, filter: {tags: [spell]}}
+    manual: "2024 Spell Sniper: +1 INT/WIS/CHA; spell attacks ignore Half and Three-Quarters Cover, no close-quarters Disadvantage, and +60 ft range on spell attacks with range >= 10 ft."
+    source: "PHB 2024 Spell Sniper: ignore Half/Three-Quarters Cover on spell attacks, +60 ft range, no melee Disadvantage"

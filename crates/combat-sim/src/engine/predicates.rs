@@ -50,8 +50,10 @@ pub(super) struct PredicateContext {
     pub(super) current_attack_total: Option<i32>,
     pub(super) current_ac: Option<i32>,
     pub(super) ability: Option<AbilityName>,
+    pub(super) skill: Option<String>,
     pub(super) damage_type: Option<String>,
     pub(super) source_tags: Vec<String>,
+    pub(super) source_has_any_component: bool,
 }
 
 impl PredicateContext {
@@ -71,8 +73,10 @@ impl PredicateContext {
             current_attack_total: None,
             current_ac: None,
             ability: None,
+            skill: None,
             damage_type: None,
             source_tags: Vec::new(),
+            source_has_any_component: false,
         }
     }
 }
@@ -136,6 +140,9 @@ pub(super) fn eval_predicate(
         Predicate::TargetHpBelowPct(percent) => context
             .target
             .is_some_and(|target| hp_below_pct(state, target, *percent)),
+        Predicate::TargetHpAtMost(limit) => context
+            .target
+            .is_some_and(|target| state.combatants[target].hp <= *limit),
         Predicate::Bloodied(flag) => is_bloodied(state, context.self_idx) == flag.get(),
         Predicate::TargetBloodied(flag) => context
             .target
@@ -162,6 +169,9 @@ pub(super) fn eval_predicate(
             .iter()
             .any(|source| source.eq_ignore_ascii_case(tag)),
         Predicate::SlotLevelMin(minimum) => context.slot_level.unwrap_or(0) >= *minimum,
+        Predicate::CastLevelAtLeast(minimum) => {
+            context.slot_level.unwrap_or(0) >= i32::from(*minimum)
+        }
         Predicate::DamageDealt(flag) => (context.damage_dealt > 0) == flag.get(),
         Predicate::WouldMissWithAcBonus(bonus) => {
             match (context.current_attack_total, context.current_ac) {
@@ -172,7 +182,72 @@ pub(super) fn eval_predicate(
         Predicate::TargetSizeMax(maximum) => context.target.is_some_and(|target| {
             check_size_limit(state.combatants[target].creature.size(), Some(*maximum))
         }),
+        Predicate::SourceHasAnyComponent(flag) => context.source_has_any_component == flag.get(),
+        Predicate::DamageType(types) => context.damage_type.as_deref().is_some_and(|raw| {
+            raw.split(',').any(|dealt| {
+                types
+                    .iter()
+                    .any(|expected| expected.as_str().eq_ignore_ascii_case(dealt.trim()))
+            })
+        }),
+        Predicate::AttackerHasBlindsightOrTruesight(flag) => {
+            let bypasses = match (context.attacker, context.target) {
+                (Some(attacker), Some(target)) => {
+                    let senses =
+                        senses::parse_senses(state.combatants[attacker].creature.senses.as_deref());
+                    senses::sense_distance(state, attacker, target).is_some_and(|distance| {
+                        senses::senses_in_range(senses.blindsight, distance)
+                            || senses::senses_in_range(senses.truesight, distance)
+                    })
+                }
+                _ => false,
+            };
+            bypasses == flag.get()
+        }
+        Predicate::AttackerCreatureType(types) => context.attacker.is_some_and(|attacker| {
+            creature_type_matches(
+                state.combatants[attacker].creature.creature_type.as_deref(),
+                types,
+            )
+        }),
+        Predicate::TargetCreatureType(types) => context.target.is_some_and(|target| {
+            creature_type_matches(
+                state.combatants[target].creature.creature_type.as_deref(),
+                types,
+            )
+        }),
+        Predicate::CanSeeAttacker(flag) => {
+            let visible = match (context.attacker, context.target) {
+                (Some(attacker), Some(target)) => {
+                    source_is_visible(state, target, &state.combatants[attacker].name)
+                }
+                _ => true,
+            };
+            visible == flag.get()
+        }
+        Predicate::AttackActionTaken(flag) => {
+            let taken = attack_slots_used(state, context.actor) > 0
+                || state.combatants[context.actor]
+                    .once_used
+                    .contains_key(&turn_key("attack_action_taken"));
+            taken == flag.get()
+        }
     }
+}
+
+pub(super) fn creature_type_matches(raw: Option<&str>, expected: &[String]) -> bool {
+    let Some(raw) = raw else {
+        return false;
+    };
+    let lower = raw.trim().to_ascii_lowercase();
+    expected.iter().any(|candidate| {
+        let cand = candidate.trim().to_ascii_lowercase();
+        !cand.is_empty()
+            && (lower == cand
+                || lower
+                    .strip_prefix(&cand)
+                    .is_some_and(|rest| rest.starts_with([' ', '(', ',', '/'])))
+    })
 }
 
 pub(super) fn hp_below_pct(state: &EncounterState, index: usize, percent: i32) -> bool {

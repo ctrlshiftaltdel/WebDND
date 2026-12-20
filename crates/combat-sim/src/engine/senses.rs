@@ -1,4 +1,5 @@
 use super::*;
+use crate::content::schema::ZoneTag;
 
 /// Ranges parsed from the free-form `Creature.senses` text, in feet.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,21 +125,79 @@ pub(super) fn parse_leading_range(text: &str) -> Option<i32> {
 }
 
 /// Obscurement at a position. Grid scenes use the scene-level value; zone
-/// scenes prefer the zone's value and fall back to the scene value.
+/// scenes prefer the zone's value and fall back to the scene value. Active
+/// zones tagged `LightlyObscured` / `HeavilyObscured` that cover the position
+/// are layered on top with the heavier value winning (B2a-5, DEC-B2-12).
 pub fn obscurement_at(state: &EncounterState, at: &Position) -> Obscurement {
+    obscurement_at_inner(state, at, true)
+}
+
+fn obscurement_at_inner(
+    state: &EncounterState,
+    at: &Position,
+    include_magical_darkness: bool,
+) -> Obscurement {
     let Some(scene) = state.scene.as_deref() else {
         return Obscurement::None;
     };
-    if scene.mode == SceneMode::Grid {
-        return scene.obscured.unwrap_or_default();
+    let base = if scene.mode == SceneMode::Grid {
+        scene.obscured.unwrap_or_default()
+    } else {
+        state
+            .space()
+            .and_then(|space| space.zone_of(at))
+            .and_then(|id| scene.zones.iter().find(|zone| zone.id == id))
+            .and_then(|zone| zone.obscured)
+            .or(scene.obscured)
+            .unwrap_or_default()
+    };
+    state.zones.iter().fold(base, |current, zone| {
+        let tagged = if zone.tags.contains(&ZoneTag::HeavilyObscured)
+            || (include_magical_darkness && zone.tags.contains(&ZoneTag::MagicalDarkness))
+        {
+            Some(Obscurement::Heavy)
+        } else if zone.tags.contains(&ZoneTag::LightlyObscured) {
+            Some(Obscurement::Light)
+        } else {
+            None
+        };
+        match tagged {
+            // No-subject membership matches `position_is_zone_difficult`
+            // (B2a-5): anchor cell plus the existing geometry, never a second
+            // copy of it.
+            Some(tagged)
+                if super::zones::position_in_zone_with_origin(state, zone, at, 0, None, None)
+                    .unwrap_or(false) =>
+            {
+                heavier_obscurement(current, tagged)
+            }
+            _ => current,
+        }
+    })
+}
+
+/// Orders obscurement `None < Light < Heavy` and returns the heavier value.
+fn heavier_obscurement(a: Obscurement, b: Obscurement) -> Obscurement {
+    fn rank(value: Obscurement) -> u8 {
+        match value {
+            Obscurement::None => 0,
+            Obscurement::Light => 1,
+            Obscurement::Heavy => 2,
+        }
     }
-    state
-        .space()
-        .and_then(|space| space.zone_of(at))
-        .and_then(|id| scene.zones.iter().find(|zone| zone.id == id))
-        .and_then(|zone| zone.obscured)
-        .or(scene.obscured)
-        .unwrap_or_default()
+    if rank(a) >= rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
+/// Only heavy obscurement at the observer's own position reaches outward.
+fn observer_heavy_obscurement_only(value: Obscurement) -> Obscurement {
+    match value {
+        Obscurement::Heavy => Obscurement::Heavy,
+        _ => Obscurement::None,
+    }
 }
 
 /// Light and obscurement at a combatant's own position, with the senses it can
@@ -146,12 +205,9 @@ pub fn obscurement_at(state: &EncounterState, at: &Position) -> Obscurement {
 pub fn vision_profile(state: &EncounterState, index: usize) -> VisionProfile {
     let combatant = &state.combatants[index];
     let position = combatant.position();
-    let light = state
-        .space()
-        .map(|space| space.light_at(&position))
-        .unwrap_or(Light::Bright);
-    let obscurement = obscurement_at(state, &position);
+    let light = effective_light_at(state, &position);
     let senses = parse_senses(combatant.creature.senses.as_deref());
+    let obscurement = obscurement_at_inner(state, &position, senses.truesight.is_none());
     let effective_light = if senses.truesight.is_some() {
         Light::Bright
     } else if senses.darkvision.is_some() {
@@ -185,9 +241,9 @@ pub fn can_see(state: &EncounterState, observer: usize, target: usize) -> CanSee
             distance_ft: Some(0),
         };
     }
-    let Some(scene) = state.scene.as_deref() else {
+    if state.scene.is_none() {
         return CanSee::blocked("no scene", "none");
-    };
+    }
     let Some(space) = state.space() else {
         return CanSee::blocked("no valid scene space", "none");
     };
@@ -198,12 +254,14 @@ pub fn can_see(state: &EncounterState, observer: usize, target: usize) -> CanSee
     let Some(distance) = space.distance(observer_position, target_position) else {
         return CanSee::blocked("no path between the combatants", "none");
     };
-    let light = space.light_at(target_position);
-    let obscurement = if scene.mode == SceneMode::Grid {
-        scene.obscured.unwrap_or_default()
-    } else {
-        obscurement_at(state, target_position)
-    };
+    let light = effective_light_at(state, target_position);
+    // B2a-5: heavy obscurement around the observer blocks normal vision
+    // outward too. Light obscurement only affects creatures inside it, so it
+    // does not carry over to what the observer sees outside.
+    let obscurement = heavier_obscurement(
+        observer_heavy_obscurement_only(obscurement_at(state, observer_position)),
+        obscurement_at(state, target_position),
+    );
     let senses = parse_senses(state.combatants[observer].creature.senses.as_deref());
     let target_hidden = has_condition_named(state, target, "hidden");
     let target_invisible = has_condition_named(state, target, "invisible");
@@ -261,13 +319,17 @@ pub fn can_see(state: &EncounterState, observer: usize, target: usize) -> CanSee
                 distance,
             );
         }
-        let visibility = combine_visibility(Light::Bright, obscurement);
+        let truesight_obscurement = heavier_obscurement(
+            observer_heavy_obscurement_only(obscurement_at_inner(state, observer_position, false)),
+            obscurement_at_inner(state, target_position, false),
+        );
+        let visibility = combine_visibility(Light::Bright, truesight_obscurement);
         return CanSee {
             visibility,
-            reason: visibility_reason(Light::Bright, obscurement, true),
+            reason: visibility_reason(Light::Bright, truesight_obscurement, true),
             source: format!("truesight {} ft.", senses.truesight.unwrap_or(0)),
             light,
-            obscurement,
+            obscurement: truesight_obscurement,
             distance_ft: Some(distance),
         };
     }

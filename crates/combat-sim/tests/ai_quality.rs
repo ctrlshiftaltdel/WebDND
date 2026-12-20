@@ -56,6 +56,7 @@ fn encounter_state(encounter: &str, party: &[&str], adds: &[(&str, &str, u32)]) 
                 zone: Some(zone.to_string()),
             })
             .collect(),
+        in_lair: false,
     };
     EncounterState::from_encounter(registry(), &options).expect("fixture encounter should build")
 }
@@ -162,7 +163,7 @@ impl Strategy {
 
     fn prepare(self, state: &EncounterState, config: &SearchConfig) -> Ai {
         match self {
-            Self::Legacy => Ai::prepare(state),
+            Self::Legacy => Ai::prepare_with(state, AiStrategy::LegacyHeuristic),
             Self::Utility => Ai::prepare_with(state, AiStrategy::Utility),
             Self::Search => Ai::prepare_with_search(state, config.clone()),
         }

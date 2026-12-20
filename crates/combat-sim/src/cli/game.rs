@@ -16,10 +16,65 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
         adventure,
         chars,
         campaign,
+        rules,
         player,
         save,
         command,
     } = cli;
+
+    if let Command::Batch { commands } = command {
+        let steps = parse_and_validate_batch(&commands)?;
+        let total = steps.len();
+        for (idx, (raw_step, sub_cmd)) in steps.iter().enumerate() {
+            let step_cli = Cli {
+                state: state.clone(),
+                seed: seed.map(|s| s.wrapping_add(idx as u64)),
+                json,
+                lib: lib.clone(),
+                adventure: adventure.clone(),
+                chars: chars.clone(),
+                campaign: campaign.clone(),
+                rules: rules.clone(),
+                player,
+                save: save.clone(),
+                command: serde_json::from_value(serde_json::to_value(sub_cmd)?)?,
+            };
+            let mut sub_obs = ReactionObservation {
+                enabled: observation.enabled,
+                save: None,
+                answer: false,
+                waiting: false,
+            };
+            if let Err(err) = run_game(step_cli, &mut sub_obs) {
+                return Err(anyhow!(
+                    "batch stopped at step {}/{total} (`{raw_step}`): {err:#}",
+                    idx + 1
+                ));
+            }
+            if sub_obs.waiting {
+                observation.waiting = true;
+                let remaining: Vec<&str> = steps[idx + 1..]
+                    .iter()
+                    .map(|(raw, _)| raw.as_str())
+                    .collect();
+                if remaining.is_empty() {
+                    println!(
+                        "[batch] paused at step {}/{total} awaiting player reaction",
+                        idx + 1
+                    );
+                } else {
+                    println!(
+                        "[batch] paused at step {}/{total} awaiting player reaction; remaining {} step(s) not executed: {}",
+                        idx + 1,
+                        remaining.len(),
+                        remaining.join("; ")
+                    );
+                }
+                return Ok(());
+            }
+        }
+        return Ok(());
+    }
 
     let sources = ContentSources {
         libraries: lib,
@@ -182,20 +237,65 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
             party,
             party_zone,
             add,
+            in_lair,
+            flanking,
+            massive_damage,
+            morale,
+            spell_points,
+            encumbrance,
+            options_from,
         } => new_state(
             &sources,
+            rules.as_deref(),
+            save.as_deref(),
             state.as_deref(),
             encounter,
             party,
             party_zone,
             add,
+            in_lair,
+            EncounterOptionOverrides {
+                flanking,
+                massive_damage,
+                morale,
+                spell_points,
+                encumbrance,
+                options_from,
+            },
         ),
         Command::Quick {
             foes,
             party,
             distance,
             light,
-        } => quick_state(&sources, state.as_deref(), &foes, party, distance, &light),
+            mode,
+            in_lair,
+            flanking,
+            massive_damage,
+            morale,
+            spell_points,
+            encumbrance,
+            options_from,
+        } => quick_state(
+            &sources,
+            rules.as_deref(),
+            save.as_deref(),
+            state.as_deref(),
+            &foes,
+            party,
+            distance,
+            &light,
+            mode,
+            in_lair,
+            EncounterOptionOverrides {
+                flanking,
+                massive_damage,
+                morale,
+                spell_points,
+                encumbrance,
+                options_from,
+            },
+        ),
         Command::Init {
             set,
             surprised,
@@ -322,6 +422,212 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                 },
             )
         }
+        Command::Dodge { who, bonus, force } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    check_action_turn(state, &who, force, lines)?;
+                    engine::dodge(state, &who, bonus, rng, lines)
+                },
+            )
+        }
+        Command::Disengage { who, bonus, force } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    check_action_turn(state, &who, force, lines)?;
+                    engine::disengage(state, &who, bonus, rng, lines)
+                },
+            )
+        }
+        Command::Dash { who, bonus, force } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, _rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    check_action_turn(state, &who, force, lines)?;
+                    engine::dash(state, &who, bonus, lines)
+                },
+            )
+        }
+        Command::Hide {
+            who,
+            stealth,
+            bonus,
+            force,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    check_action_turn(state, &who, force, lines)?;
+                    engine::hide(state, &who, stealth, bonus, force, rng, lines)
+                },
+            )
+        }
+        Command::Help {
+            who,
+            target,
+            kind,
+            skill,
+            bonus,
+            force,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    check_action_turn(state, &who, force, lines)?;
+                    let target = canonical_name(state, &target)?;
+                    engine::help(
+                        state,
+                        &who,
+                        &target,
+                        kind.into(),
+                        skill.as_deref(),
+                        bonus,
+                        rng,
+                        lines,
+                    )
+                },
+            )
+        }
+        Command::Search {
+            who,
+            skill,
+            bonus,
+            force,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    check_action_turn(state, &who, force, lines)?;
+                    engine::search(state, &who, &skill, bonus, rng, lines)
+                },
+            )
+        }
+        Command::Study {
+            who,
+            target,
+            skill,
+            bonus,
+            force,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    check_action_turn(state, &who, force, lines)?;
+                    let target = target
+                        .as_deref()
+                        .map(|name| canonical_name(state, name))
+                        .transpose()?;
+                    engine::study(state, &who, target.as_deref(), &skill, bonus, rng, lines)
+                },
+            )
+        }
+        Command::Drop { who } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    warn_out_of_turn(state, &who, lines);
+                    engine::drop_prone(state, &who, rng, lines)
+                },
+            )
+        }
+        Command::Stand { who } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, _rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    warn_out_of_turn(state, &who, lines);
+                    engine::stand_up(state, &who, lines)
+                },
+            )
+        }
+        Command::Stabilize {
+            healer,
+            target,
+            kit,
+            force,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let healer = canonical_name(state, &healer)?;
+                    check_action_turn(state, &healer, force, lines)?;
+                    let target = canonical_name(state, &target)?;
+                    engine::stabilize(state, &healer, &target, kit, rng, lines)
+                },
+            )
+        }
+        Command::Potion {
+            who,
+            target,
+            item,
+            force,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    check_action_turn(state, &who, force, lines)?;
+                    let target = target
+                        .as_deref()
+                        .map(|name| canonical_name(state, name))
+                        .transpose()?;
+                    engine::drink_potion(state, &who, target.as_deref(), &item, rng, lines)
+                },
+            )
+        }
         Command::Damage {
             target,
             expression,
@@ -381,6 +687,10 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
             dc,
             adv,
             dis,
+            no_legendary_resist,
+            use_legendary_resist,
+            use_bi,
+            use_inspiration,
         } => {
             let path = state_path(&sources, state.as_deref());
             run_state_command(
@@ -390,15 +700,15 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                 &invocation,
                 |state, rng, lines| {
                     let who = canonical_name(state, &who)?;
-                    engine::save(
-                        state,
-                        &who,
-                        &ability,
-                        dc,
-                        RollMode::from_flags(adv, dis),
-                        rng,
-                        lines,
-                    )
+                    let options = engine::SaveOptions {
+                        mode: RollMode::from_flags(adv, dis),
+                        no_legendary_resist,
+                        use_legendary_resist,
+                        voluntary_fail: false,
+                        use_bi,
+                        use_inspiration,
+                    };
+                    engine::save_with_options(state, &who, &ability, dc, &options, rng, lines)
                 },
             )
         }
@@ -409,6 +719,8 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
             adv,
             dis,
             bonus,
+            use_bi,
+            use_inspiration,
         } => {
             let path = state_path(&sources, state.as_deref());
             run_state_command(
@@ -418,13 +730,15 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                 &invocation,
                 |state, rng, lines| {
                     let who = canonical_name(state, &who)?;
-                    engine::check(
+                    engine::check_with_options(
                         state,
                         &who,
                         &skill_or_ability,
                         dc,
                         RollMode::from_flags(adv, dis),
                         bonus,
+                        use_bi,
+                        use_inspiration,
                         rng,
                         lines,
                     )
@@ -451,6 +765,11 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
             no_reactions,
             nonlethal,
             force,
+            no_legendary_resist,
+            use_legendary_resist,
+            sustain,
+            amount,
+            metamagic,
         } => {
             let path = state_path(&sources, state.as_deref());
             run_state_command(
@@ -471,6 +790,13 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                         disadvantage: dis,
                         no_reactions,
                         nonlethal,
+                        zone: crate::engine::ZoneCastOptions::default(),
+                        no_legendary_resist,
+                        use_legendary_resist,
+                        sustain,
+                        amount,
+                        metamagic: metamagic.map(Into::into),
+                        scroll: false,
                     };
                     state.nonlethal_request = nonlethal;
                     engine::use_entry_with_manual_confirmation(
@@ -478,6 +804,155 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                         &who,
                         &ability,
                         &targets,
+                        &options,
+                        confirm_manual,
+                        rng,
+                        lines,
+                    )
+                },
+            )
+        }
+        Command::Legendary {
+            boss,
+            ability,
+            mut targets,
+            pos,
+            aim,
+            option,
+            slot,
+            material,
+            ignore_components,
+            confirm_manual,
+            adv,
+            dis,
+            no_reactions,
+            nonlethal,
+            exempt,
+            unanchored,
+            ring,
+            side,
+            facing,
+            no_legendary_resist,
+            use_legendary_resist,
+        } => {
+            if let Some(anchor) = pos.or(aim) {
+                if !targets.is_empty() {
+                    return Err(anyhow!(
+                        "pass either positional targets or `--pos`/`--aim`, not both"
+                    ));
+                }
+                targets.push(anchor);
+            }
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let boss = canonical_name(state, &boss)?;
+                    let options = UseOptions {
+                        targets: targets.clone(),
+                        option,
+                        slot_level: slot,
+                        material,
+                        ignore_components,
+                        advantage: adv,
+                        disadvantage: dis,
+                        no_reactions,
+                        nonlethal,
+                        zone: crate::engine::ZoneCastOptions {
+                            exempt,
+                            unanchored,
+                            ring,
+                            side: side.map(Into::into),
+                            facing: facing.map(Into::into),
+                        },
+                        no_legendary_resist,
+                        use_legendary_resist,
+                        sustain: false,
+                        amount: None,
+                        metamagic: None,
+                        scroll: false,
+                    };
+                    state.nonlethal_request = nonlethal;
+                    engine::use_legendary_action_with_manual_confirmation(
+                        state,
+                        &boss,
+                        &ability,
+                        &options,
+                        confirm_manual,
+                        rng,
+                        lines,
+                    )
+                },
+            )
+        }
+        Command::Lair {
+            ability,
+            mut targets,
+            pos,
+            aim,
+            option,
+            slot,
+            material,
+            ignore_components,
+            confirm_manual,
+            adv,
+            dis,
+            no_reactions,
+            nonlethal,
+            exempt,
+            unanchored,
+            ring,
+            side,
+            facing,
+            no_legendary_resist,
+            use_legendary_resist,
+        } => {
+            if let Some(anchor) = pos.or(aim) {
+                if !targets.is_empty() {
+                    return Err(anyhow!(
+                        "pass either positional targets or `--pos`/`--aim`, not both"
+                    ));
+                }
+                targets.push(anchor);
+            }
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let options = UseOptions {
+                        targets: targets.clone(),
+                        option,
+                        slot_level: slot,
+                        material,
+                        ignore_components,
+                        advantage: adv,
+                        disadvantage: dis,
+                        no_reactions,
+                        nonlethal,
+                        zone: crate::engine::ZoneCastOptions {
+                            exempt,
+                            unanchored,
+                            ring,
+                            side: side.map(Into::into),
+                            facing: facing.map(Into::into),
+                        },
+                        no_legendary_resist,
+                        use_legendary_resist,
+                        sustain: false,
+                        amount: None,
+                        metamagic: None,
+                        scroll: false,
+                    };
+                    state.nonlethal_request = nonlethal;
+                    engine::use_lair_action_with_manual_confirmation(
+                        state,
+                        &ability,
                         &options,
                         confirm_manual,
                         rng,
@@ -560,6 +1035,87 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                 )
             }
         },
+        Command::Zone { command } => match command {
+            ZoneCommand::List => {
+                unreachable!("zone list is handled by the service layer before the CLI preflight")
+            }
+            ZoneCommand::Remove { id } => {
+                let path = state_path(&sources, state.as_deref());
+                run_state_command(
+                    &path,
+                    save.as_deref(),
+                    seed,
+                    &invocation,
+                    |state, rng, lines| {
+                        if !crate::engine::remove_zone_with_rng(state, &id, "removed", rng, lines)?
+                        {
+                            return Err(anyhow!("unknown zone `{id}`; run `zone list`"));
+                        }
+                        Ok(())
+                    },
+                )
+            }
+            ZoneCommand::Move {
+                id,
+                destination,
+                force,
+            } => {
+                let path = state_path(&sources, state.as_deref());
+                run_state_command(
+                    &path,
+                    save.as_deref(),
+                    seed,
+                    &invocation,
+                    |state, rng, lines| {
+                        let plan = crate::engine::plan_move_zone(state, &id, &destination)?;
+                        // The source performs the move; `--force` only waives this
+                        // turn gate (Z-46).
+                        if let Some(active) = crate::service::turn::active_combatant(state) {
+                            if !active.eq_ignore_ascii_case(&plan.source_name) {
+                                force_or_deny(
+                                    state,
+                                    &plan.source_name,
+                                    &format!("move zone `{id}`"),
+                                    "",
+                                    force,
+                                    lines,
+                                )?;
+                            }
+                        }
+                        crate::engine::apply_move_zone(state, &plan, rng, lines)
+                    },
+                )
+            }
+            ZoneCommand::Escape {
+                id,
+                creature,
+                force,
+            } => {
+                let path = state_path(&sources, state.as_deref());
+                run_state_command(
+                    &path,
+                    save.as_deref(),
+                    seed,
+                    &invocation,
+                    |state, rng, lines| {
+                        let plan = crate::engine::plan_escape_zone(state, &id, &creature)?;
+                        if let Some(active) = crate::service::turn::active_combatant(state) {
+                            if !active.eq_ignore_ascii_case(&plan.creature_name) {
+                                force_or_deny(
+                                    state,
+                                    &plan.creature_name,
+                                    &format!("escape `{id}`"),
+                                    "",
+                                    force,
+                                    lines,
+                                )?;
+                            }
+                        }
+                        crate::engine::apply_escape_zone(state, &plan, rng, lines)
+                    },
+                )
+            }
+        },
         Command::Encounter { action } => {
             run_encounter_lifecycle(&path, save.as_deref(), action, player)
         }
@@ -593,12 +1149,18 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                     save.as_deref(),
                     seed,
                     &invocation,
-                    |state, _rng, lines| match action {
+                    |state, rng, lines| match action {
                         LongCastCmd::Continue { id } => {
-                            engine::continue_long_cast(state, &id, lines)
+                            engine::continue_long_cast_with_rng(state, &id, rng, lines)
                         }
                         LongCastCmd::Finish { id, confirm_manual } => {
-                            engine::finish_long_cast(state, &id, confirm_manual, lines)
+                            engine::finish_long_cast_with_rng(
+                                state,
+                                &id,
+                                confirm_manual,
+                                rng,
+                                lines,
+                            )
                         }
                         LongCastCmd::Interrupt { id } => {
                             engine::interrupt_long_cast(state, &id, lines)
@@ -816,6 +1378,14 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
             )
         }
         Command::Scene => print_scene(&state_path(&sources, state.as_deref())),
+        Command::Map { radius, center } => print_map(
+            &state_path(&sources, state.as_deref()),
+            player,
+            json,
+            radius,
+            center,
+            &mask,
+        ),
         Command::Deathsave { who } => {
             let path = state_path(&sources, state.as_deref());
             run_state_command(
@@ -838,6 +1408,23 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                 &invocation,
                 |state, rng, lines| engine::next_turn(state, rng, lines),
             )
+        }
+        Command::StepAi { until_pc, ai } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| run_step_ai_action(state, until_pc, ai.into(), rng, lines),
+            )
+        }
+        Command::Batch { .. } => unreachable!("batch is dispatched before lock preflight"),
+        Command::TurnBrief { who } => {
+            if player {
+                anyhow::bail!("turn-brief is DM-only. Use --player map for a player view.");
+            }
+            print_turn_brief(&state_path(&sources, state.as_deref()), who, json)
         }
         Command::Log { tail, hide_dc } => print_log(
             &state_path(&sources, state.as_deref()),
@@ -909,7 +1496,186 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
                 },
             )
         }
-        Command::Content { command } => run_content(&sources, command),
+        Command::Content { command } => run_content(&sources, rules.as_deref(), command),
+        Command::Budget {
+            party,
+            monsters,
+            cr,
+        } => run_budget(&sources, rules.as_deref(), json, &party, &monsters, &cr),
+        Command::Balance {
+            foes,
+            party,
+            from_party_state,
+            runs,
+            max_rounds,
+            target_tier,
+            distance,
+            light,
+            in_lair,
+            ai,
+            threads,
+        } => run_balance(
+            &sources,
+            rules.as_deref(),
+            seed,
+            json,
+            foes,
+            party,
+            from_party_state,
+            runs,
+            max_rounds,
+            target_tier,
+            distance,
+            light,
+            in_lair,
+            ai.into(),
+            threads,
+        ),
+        Command::Aoe {
+            shape,
+            size,
+            density,
+        } => run_aoe(json, shape, size, density),
+        Command::Form {
+            who,
+            creature,
+            revert,
+            mode,
+            temp_hp,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, _rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    if revert {
+                        engine::revert_form(state, &who, "manual revert", lines)
+                    } else {
+                        let creature_id = creature
+                            .as_deref()
+                            .ok_or_else(|| anyhow!("form requires a creature id or --revert"))?;
+                        engine::apply_form(state, &who, creature_id, mode.into(), temp_hp, lines)
+                    }
+                },
+            )
+        }
+        Command::Summon {
+            caster,
+            creature,
+            alias,
+            level,
+            duration,
+            concentration,
+            zone,
+            cell,
+        } => {
+            let cell_override = match cell {
+                Some(raw) => {
+                    let (x, y) = raw
+                        .split_once(',')
+                        .ok_or_else(|| anyhow!("--cell expects X,Y"))?;
+                    let x: i32 = x
+                        .trim()
+                        .parse()
+                        .with_context(|| format!("invalid x in `{raw}`"))?;
+                    let y: i32 = y
+                        .trim()
+                        .parse()
+                        .with_context(|| format!("invalid y in `{raw}`"))?;
+                    Some([x, y])
+                }
+                None => None,
+            };
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, _rng, lines| {
+                    let caster = canonical_name(state, &caster)?;
+                    engine::summon_creature(
+                        state,
+                        &caster,
+                        &creature,
+                        alias.as_deref(),
+                        level,
+                        duration,
+                        concentration.as_deref(),
+                        zone.as_deref(),
+                        cell_override,
+                        lines,
+                    )?;
+                    Ok(())
+                },
+            )
+        }
+        Command::Mount {
+            rider,
+            mount,
+            independent,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, _rng, lines| {
+                    let rider = canonical_name(state, &rider)?;
+                    let mount = canonical_name(state, &mount)?;
+                    engine::mount_creature(state, &rider, &mount, independent, lines)
+                },
+            )
+        }
+        Command::Dismount { rider, forced } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, rng, lines| {
+                    let rider = canonical_name(state, &rider)?;
+                    engine::dismount_creature(state, &rider, forced, rng, lines)
+                },
+            )
+        }
+        Command::Light {
+            who,
+            bright,
+            dim,
+            label,
+            off,
+        } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, _rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    engine::set_light_source(state, &who, bright, dim, label.as_deref(), off, lines)
+                },
+            )
+        }
+        Command::Swap { who, weapon } => {
+            let path = state_path(&sources, state.as_deref());
+            run_state_command(
+                &path,
+                save.as_deref(),
+                seed,
+                &invocation,
+                |state, _rng, lines| {
+                    let who = canonical_name(state, &who)?;
+                    engine::swap_weapon(state, &who, &weapon, lines)
+                },
+            )
+        }
         Command::Party { command } => run_party(&sources, state.as_deref(), seed, command),
         Command::Simulate {
             encounter,
@@ -918,8 +1684,11 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
             runs,
             max_rounds,
             threads,
+            in_lair,
+            ai,
         } => run_simulate(
             &sources,
+            rules.as_deref(),
             state.as_deref(),
             seed,
             json,
@@ -931,6 +1700,8 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
             runs,
             max_rounds,
             threads,
+            in_lair,
+            ai.into(),
         ),
     };
     let result = if result.is_err() && !save_locks.is_empty() {
@@ -938,7 +1709,7 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
     } else {
         result
     };
-    observation.waiting = observation.enabled && invocation.waiting.get();
+    observation.waiting = invocation.waiting.get();
     drop(save_locks);
     result
 }
@@ -957,6 +1728,12 @@ fn run_service_command(
     match command {
         Command::Status { hide_dc } => {
             print_status(ctx, json, *hide_dc)?;
+            Ok(true)
+        }
+        Command::Zone {
+            command: ZoneCommand::List,
+        } => {
+            print_zone_list(ctx, json)?;
             Ok(true)
         }
         Command::Roll {
@@ -997,8 +1774,11 @@ fn run_service_command(
             nonlethal,
             unarmed,
             offhand,
+            adjacent,
             one,
             force,
+            use_bi,
+            use_inspiration,
         } => {
             let request = crate::service::AttackRequest {
                 attacker: attacker.clone(),
@@ -1011,8 +1791,11 @@ fn run_service_command(
                 nonlethal: *nonlethal,
                 unarmed: *unarmed,
                 offhand: *offhand,
+                adjacent: *adjacent,
                 one: *one,
                 force: *force,
+                use_bi: *use_bi,
+                use_inspiration: *use_inspiration,
             };
             let response = crate::service::attack(ctx, request).map_err(service_error)?;
             render_combat(&response, observation);
@@ -1032,6 +1815,17 @@ fn run_service_command(
             no_reactions,
             nonlethal,
             force,
+            exempt,
+            unanchored,
+            ring,
+            side,
+            facing,
+            no_legendary_resist,
+            use_legendary_resist,
+            sustain,
+            amount,
+            metamagic,
+            scroll,
         } => {
             let request = crate::service::CastRequest {
                 who: who.clone(),
@@ -1047,6 +1841,17 @@ fn run_service_command(
                 no_reactions: *no_reactions,
                 nonlethal: *nonlethal,
                 force: *force,
+                exempt: exempt.clone(),
+                unanchored: *unanchored,
+                ring: *ring,
+                side: side.map(Into::into),
+                facing: facing.map(Into::into),
+                no_legendary_resist: *no_legendary_resist,
+                use_legendary_resist: *use_legendary_resist,
+                sustain: *sustain,
+                amount: *amount,
+                metamagic: metamagic.map(Into::into),
+                scroll: *scroll,
             };
             let response = crate::service::cast(ctx, request).map_err(service_error)?;
             render_combat(&response, observation);
@@ -1085,7 +1890,7 @@ fn render_combat(response: &crate::service::CombatResponse, observation: &mut Re
     if let Some(prompt) = &response.pending_prompt {
         println!("{prompt}");
     }
-    observation.waiting = observation.enabled && response.waiting();
+    observation.waiting = response.waiting();
 }
 
 /// Keep the CLI's exit-code / playtest classification for service refusals.

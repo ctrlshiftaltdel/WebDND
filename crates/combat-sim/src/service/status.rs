@@ -33,9 +33,16 @@ pub struct StatusResponse {
 /// Project the current encounter status. Never writes.
 pub fn status(ctx: &Context, request: StatusRequest) -> Result<StatusResponse, DomainError> {
     let path = ctx.state_path();
-    let state = EncounterState::load(&path).map_err(|error| DomainError::StateUnavailable {
-        path: path.display().to_string(),
-        detail: format!("{error:#}"),
+    let state = EncounterState::load(&path).map_err(|error| {
+        let mut detail = format!("{error:#}");
+        if let Some(hint) = ctx.missing_state_hint() {
+            detail.push_str("; ");
+            detail.push_str(&hint);
+        }
+        DomainError::StateUnavailable {
+            path: path.display().to_string(),
+            detail,
+        }
     })?;
     if request.json {
         let output = StatusOutput::from_state(&state, request.hide_dc);
@@ -57,7 +64,7 @@ pub fn status(ctx: &Context, request: StatusRequest) -> Result<StatusResponse, D
         Vec::new()
     };
     let mut lines = Vec::new();
-    for line in engine::status_lines(&state) {
+    for line in engine::status_lines_for_view(&state, ctx.player) {
         let line = mask.line(&line, &replacements);
         lines.push(if request.hide_dc {
             crate::player::hide_dcs(&line)
@@ -71,6 +78,59 @@ pub fn status(ctx: &Context, request: StatusRequest) -> Result<StatusResponse, D
     Ok(StatusResponse { lines, json: None })
 }
 
+/// Rendered `zone list` output: text lines or the JSON array.
+#[derive(Debug, Serialize)]
+pub struct ZoneListResponse {
+    /// Text lines (empty when `json` is set, and when no zone exists).
+    pub lines: Vec<String>,
+    /// JSON array (empty when `json` is not set).
+    pub json: Option<serde_json::Value>,
+}
+
+/// Project every active persistent zone. Read-only; never writes.
+///
+/// `zone list` has its own `--json` branch: the global flag is ignored by many
+/// commands, so this one renders `[]` explicitly when no zone exists.
+pub fn zone_list(ctx: &Context, json: bool) -> Result<ZoneListResponse, DomainError> {
+    let path = ctx.state_path();
+    let state = EncounterState::load(&path).map_err(|error| {
+        let mut detail = format!("{error:#}");
+        if let Some(hint) = ctx.missing_state_hint() {
+            detail.push_str("; ");
+            detail.push_str(&hint);
+        }
+        DomainError::StateUnavailable {
+            path: path.display().to_string(),
+            detail,
+        }
+    })?;
+    if json {
+        let statuses = engine::zone_status(&state);
+        let mut value = serde_json::to_value(&statuses).map_err(|error| DomainError::Engine {
+            detail: format!("failed to serialize zone JSON: {error}"),
+        })?;
+        if ctx.player {
+            crate::player::mask_zone_origins(&mut value, &state, &ctx.player_mask());
+        }
+        return Ok(ZoneListResponse {
+            lines: Vec::new(),
+            json: Some(value),
+        });
+    }
+    let mask = ctx.player_mask();
+    let replacements = if ctx.player {
+        mask.replacements(&state)
+    } else {
+        Vec::new()
+    };
+    let lines = engine::zone_status(&state)
+        .iter()
+        .map(engine::zone_status_line)
+        .map(|line| mask.line(&line, &replacements))
+        .collect();
+    Ok(ZoneListResponse { lines, json: None })
+}
+
 #[derive(Debug, Serialize)]
 pub struct StatusOutput {
     round: u32,
@@ -80,6 +140,8 @@ pub struct StatusOutput {
     combatants: Vec<CombatantStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_reaction: Option<ReactionNotice>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    zones: Vec<engine::ZoneStatus>,
 }
 
 #[derive(Debug, Serialize)]
@@ -266,6 +328,7 @@ impl StatusOutput {
                 .pending_command
                 .as_ref()
                 .map(|pending| pending.window.notice()),
+            zones: engine::zone_status(state),
         }
     }
 }

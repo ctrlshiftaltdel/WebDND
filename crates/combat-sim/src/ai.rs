@@ -29,21 +29,22 @@ use crate::state::EncounterState;
 const DEFAULT_RESOURCE_THRESHOLD: f64 = 1.2;
 const NEGATIVE: f64 = -1.0e9;
 
-/// Which decision procedure a caller opts into.
+/// Which decision procedure a caller uses.
 ///
-/// The legacy heuristic remains the default until P8 (quality gate) decides
-/// whether the utility planner can become the default. Keeping the switch in
-/// `ai.rs` lets benchmarks compare both without touching the save schema.
+/// [`AiStrategy::Search`] (bounded P7 lookahead over P6 utility candidates,
+/// with automatic fallback to [`AiStrategy::Utility`] and then
+/// [`AiStrategy::LegacyHeuristic`]) is the default. Callers can still select
+/// `Utility` or `LegacyHeuristic` explicitly via [`Ai::prepare_with`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AiStrategy {
-    /// The pre-P6 heuristic. This is also the execution-failure fallback.
-    #[default]
+    /// The pre-P6 heuristic. Still available explicitly and as execution fallback.
     LegacyHeuristic,
     /// Structured candidate generation and utility scoring.
     Utility,
-    /// P7 bounded search over the same P6 candidates. Opt-in only; any search
+    /// P7 bounded search over the same P6 candidates (default). Any search
     /// failure falls back to [`AiStrategy::Utility`] and then the legacy
     /// heuristic.
+    #[default]
     Search,
 }
 
@@ -51,9 +52,9 @@ pub enum AiStrategy {
 pub struct Ai {
     plans: Vec<CombatantPlan>,
     strategy: AiStrategy,
-    /// Present only when the caller explicitly opted into bounded search.
-    /// `prepare` and `prepare_with(Utility)` leave this `None`, so the default
-    /// behaviour is unchanged.
+    /// Search configuration used when [`Self::strategy`] is [`AiStrategy::Search`].
+    /// [`Self::prepare`] populates [`tactics::SearchConfig::default`];
+    /// `prepare_with(Utility | LegacyHeuristic)` leaves this `None`.
     search: Option<tactics::SearchConfig>,
 }
 
@@ -84,6 +85,9 @@ struct PlannedAction {
     target_side: Option<TargetSide>,
     target_count: u32,
     area_radius: i32,
+    /// A self-targeted area with real effects: the AI picks a victim as the
+    /// aim anchor instead of aiming at itself.
+    self_source_area: bool,
     /// Effects for ability actions.
     effects: Vec<PlanEffect>,
     /// Shorthand-attack base damage.
@@ -99,6 +103,11 @@ struct PlannedAction {
     tags: Vec<String>,
     slot_level: Option<i32>,
     raw_damage: f64,
+    is_spell: bool,
+    spell_verbal: bool,
+    spell_base_level: Option<u8>,
+    sustained_activation: Option<Activation>,
+    sustained_immune_on_save_success: bool,
 }
 
 #[derive(Clone)]
@@ -130,6 +139,11 @@ enum PlanEffect {
     },
     Damage(PlanDamage),
     Heal(f64),
+    TempHp(f64),
+    Teleport {
+        range_ft: i32,
+        require_sight: bool,
+    },
     Condition {
         condition: String,
         on_self: bool,
@@ -213,9 +227,10 @@ enum TargetChoice {
 }
 
 impl Ai {
-    /// Builds one plan per combatant from the encounter template.
+    /// Builds one plan per combatant from the encounter template using the
+    /// default bounded search strategy ([`AiStrategy::Search`]).
     pub fn prepare(state: &EncounterState) -> Self {
-        Self::prepare_with(state, AiStrategy::LegacyHeuristic)
+        Self::prepare_with(state, AiStrategy::Search)
     }
 
     /// Builds plans and selects the decision procedure explicitly.
@@ -234,12 +249,11 @@ impl Ai {
         }
     }
 
-    /// Explicitly opts into the P7 bounded search planner.
+    /// Configures the P7 bounded search planner with a custom [`tactics::SearchConfig`].
     ///
-    /// This is the only way to enable search besides
-    /// `prepare_with(state, AiStrategy::Search)` (which uses the default
-    /// config). `Ai::prepare` keeps the legacy heuristic and
-    /// `Ai::prepare_with(state, AiStrategy::Utility)` keeps the P6 planner.
+    /// [`Ai::prepare`] uses [`AiStrategy::Search`] with
+    /// [`tactics::SearchConfig::default`]; `Ai::prepare_with` keeps explicit
+    /// `Utility` or `LegacyHeuristic` strategies selectable.
     pub fn prepare_with_search(state: &EncounterState, config: tactics::SearchConfig) -> Self {
         let mut ai = Self::prepare_with(state, AiStrategy::Search);
         ai.search = Some(config);
@@ -254,6 +268,204 @@ impl Ai {
     /// The opt-in search configuration, if search is enabled.
     pub fn search_config(&self) -> Option<&tactics::SearchConfig> {
         self.search.as_ref()
+    }
+
+    /// Executes an eligible non-repeating Lair Action when a lair window is
+    /// pending (used by automated simulation in `sim::play`).
+    pub fn try_lair_action(
+        &self,
+        state: &mut EncounterState,
+        rng: &mut dyn DiceRng,
+        log: &mut dyn LogSink,
+    ) -> Result<bool> {
+        if state
+            .lair
+            .as_ref()
+            .and_then(|lair| lair.pending_round)
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let Some(spec) = state.effective_lair_actions().cloned() else {
+            return Ok(false);
+        };
+        let last_id = state
+            .lair
+            .as_ref()
+            .and_then(|lair| lair.last_action_id.clone());
+        let owner_side = spec.owner.as_deref().and_then(|owner| {
+            state
+                .combatants
+                .iter()
+                .find(|c| {
+                    c.name.eq_ignore_ascii_case(owner) || c.creature.id.eq_ignore_ascii_case(owner)
+                })
+                .map(|c| c.side.clone())
+        });
+        for entry in &spec.actions {
+            let Ok(resolved) = state.content.resolve_ability(entry) else {
+                continue;
+            };
+            if spec.no_consecutive_repeat
+                && last_id
+                    .as_deref()
+                    .is_some_and(|last| last.eq_ignore_ascii_case(&resolved.ability.id))
+            {
+                continue;
+            }
+            let target_spec = resolved.ability.target.clone().unwrap_or_default();
+            let targets = match target_spec.target_type {
+                TargetType::SelfTarget if !engine::is_self_source_area(&resolved.ability) => {
+                    Vec::new()
+                }
+                _ => {
+                    let count = if target_spec.target_type == TargetType::Zone
+                        || engine::is_self_source_area(&resolved.ability)
+                    {
+                        1
+                    } else {
+                        target_spec.count.unwrap_or(1).max(1) as usize
+                    };
+                    let mut chosen: Vec<String> = state
+                        .combatants
+                        .iter()
+                        .filter(|c| c.is_active())
+                        .filter(|c| match (&owner_side, target_spec.side) {
+                            (_, Some(TargetSide::Any)) => true,
+                            (Some(side), Some(TargetSide::Ally)) => &c.side == side,
+                            (Some(side), Some(TargetSide::Enemy) | None) => &c.side != side,
+                            (None, _) => c.side.as_str() == "party",
+                        })
+                        .take(count)
+                        .map(|c| c.name.clone())
+                        .collect();
+                    if chosen.is_empty() {
+                        if let Some(any) = state.combatants.iter().find(|c| c.is_active()) {
+                            chosen.push(any.name.clone());
+                        }
+                    }
+                    chosen
+                }
+            };
+            let options = engine::UseOptions {
+                targets,
+                ..engine::UseOptions::default()
+            };
+            if engine::use_lair_action(state, &resolved.ability.id, &options, rng, log).is_ok() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Executes up to one eligible Legendary Action per boss after another
+    /// creature's turn ends (used by automated simulation in `sim::play`).
+    pub fn try_legendary_actions(
+        &self,
+        state: &mut EncounterState,
+        ended_actor: usize,
+        rng: &mut dyn DiceRng,
+        log: &mut dyn LogSink,
+    ) -> Result<()> {
+        let count = state.combatants.len();
+        for boss_idx in 0..count {
+            if boss_idx == ended_actor || state.current_index() == Some(boss_idx) {
+                continue;
+            }
+            if engine::combat_outcome(state).is_some() {
+                break;
+            }
+            let (boss_name, boss_side, remaining) = {
+                let boss = &state.combatants[boss_idx];
+                if !boss.is_active() || boss.legendary_after_turn_token == Some(state.turn_token) {
+                    continue;
+                }
+                let rem = boss
+                    .resources
+                    .get(crate::state::LEGENDARY_ACTIONS_RESOURCE)
+                    .map(|pool| pool.current)
+                    .unwrap_or(0);
+                if rem <= 0 {
+                    continue;
+                }
+                (boss.name.clone(), boss.side.clone(), rem)
+            };
+            let entries: Vec<_> = state.combatants[boss_idx]
+                .creature
+                .actions
+                .iter()
+                .flatten()
+                .chain(
+                    state.combatants[boss_idx]
+                        .creature
+                        .features
+                        .iter()
+                        .flatten(),
+                )
+                .cloned()
+                .collect();
+            for entry in &entries {
+                let Ok(resolved) = state.content.resolve_ability(entry) else {
+                    continue;
+                };
+                if resolved.ability.activation != Activation::Legendary {
+                    continue;
+                }
+                let cost = resolved
+                    .ability
+                    .cost
+                    .as_ref()
+                    .map(|c| c.amount)
+                    .unwrap_or(1);
+                if i32::try_from(cost).unwrap_or(i32::MAX) > remaining {
+                    continue;
+                }
+                let target_spec = resolved.ability.target.clone().unwrap_or_default();
+                let targets = match target_spec.target_type {
+                    TargetType::SelfTarget if !engine::is_self_source_area(&resolved.ability) => {
+                        Vec::new()
+                    }
+                    _ => {
+                        let max_targets = if target_spec.target_type == TargetType::Zone
+                            || engine::is_self_source_area(&resolved.ability)
+                        {
+                            1
+                        } else {
+                            target_spec.count.unwrap_or(1).max(1) as usize
+                        };
+                        state
+                            .combatants
+                            .iter()
+                            .filter(|c| c.is_active())
+                            .filter(|c| match target_spec.side {
+                                Some(TargetSide::Ally) => c.side == boss_side,
+                                Some(TargetSide::Any) => true,
+                                Some(TargetSide::Enemy) | None => c.side != boss_side,
+                            })
+                            .take(max_targets)
+                            .map(|c| c.name.clone())
+                            .collect()
+                    }
+                };
+                let options = engine::UseOptions {
+                    targets,
+                    ..engine::UseOptions::default()
+                };
+                if engine::use_legendary_action(
+                    state,
+                    &boss_name,
+                    &resolved.ability.id,
+                    &options,
+                    rng,
+                    log,
+                )
+                .is_ok()
+                {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Plays the current combatant's turn through the generic engine.
@@ -289,6 +501,20 @@ impl Ai {
             ) {
                 return Ok(());
             }
+        }
+        if engine::is_controlled_mount(state, actor) {
+            if !state.combatants[actor].action_used
+                && engine::effective_speed(state, actor) > 0
+                && !engine::has_condition_flag(
+                    state,
+                    actor,
+                    crate::content::schema::ConditionFlag::SpeedZero,
+                )
+            {
+                let name = state.combatants[actor].name.clone();
+                let _ = engine::dodge(state, &name, false, rng, log);
+            }
+            return Ok(());
         }
         let plan = &self.plans[actor];
         if self.strategy == AiStrategy::Search {
@@ -334,7 +560,7 @@ impl Ai {
         }
         let hp_pct = hp_percent(&state.combatants[actor]);
         let flee_below = plan.params.flee_below_pct.unwrap_or(0);
-        if flee_below > 0 && hp_pct <= flee_below {
+        if (flee_below > 0 && hp_pct <= flee_below) || engine::is_morale_broken(state, actor) {
             self.flee(state, actor, plan, rng, log)?;
             state.combatants[actor].opening_used = true;
             return Ok(());
@@ -473,7 +699,8 @@ impl Ai {
             if !affordable(state, actor, action) {
                 continue;
             }
-            let target = if action.target_type == TargetType::SelfTarget
+            let target = if (action.target_type == TargetType::SelfTarget
+                && !action.self_source_area)
                 || action.target_side == Some(TargetSide::Ally)
             {
                 actor
@@ -507,6 +734,9 @@ impl Ai {
     ) -> Option<usize> {
         let attack_downed = plan.params.attack_downed.unwrap_or(false) && plan.monster;
         let avoid = plan.params.avoid_targets_with.clone().unwrap_or_default();
+        if engine::actor_cannot_target_others(state, actor) {
+            return None;
+        }
         let build = |include_avoided: bool| -> Vec<usize> {
             (0..state.combatants.len())
                 .filter(|&index| {
@@ -514,6 +744,7 @@ impl Ai {
                         && state.combatants[index].side != state.combatants[actor].side
                         && !state.combatants[index].dormant
                         && !state.combatants[index].is_dead()
+                        && !engine::is_untargetable(state, index)
                         && (state.combatants[index].hp > 0 || attack_downed)
                         && (include_avoided
                             || !avoid.iter().any(|condition| {
@@ -612,15 +843,21 @@ impl Ai {
     ) -> Option<TargetChoice> {
         let mut best: Option<(f64, TargetChoice)> = None;
         for (index, action) in plan.actions.iter().enumerate() {
-            if action.activation != Activation::Action
+            if effective_activation(state, actor, action) != Activation::Action
                 || !action_in_range(state, actor, action, target)
+            {
+                continue;
+            }
+            if action_blocked_by_silence(state, actor, action)
+                || action_blocked_by_barrier(state, actor, target, action)
+                || sustain_target_immune(state, actor, action, target)
             {
                 continue;
             }
             if !affordable(state, actor, action) {
                 continue;
             }
-            if !self.resource_allows(state, plan, action) {
+            if !is_sustaining(state, actor, action) && !self.resource_allows(state, plan, action) {
                 continue;
             }
             let score = self.score_action(state, actor, action, target);
@@ -684,12 +921,31 @@ impl Ai {
                 {
                     engine::forecast_attack(state, actor, target, attack)
                 } else {
-                    engine::simple_attack_forecast(
+                    let attack_ability = attack.ability.or_else(|| {
+                        if attack
+                            .to_hit
+                            .as_ref()
+                            .is_some_and(|v| engine::is_spell_attack(&action.tags, v))
+                        {
+                            state.combatants[actor]
+                                .creature
+                                .spellcasting
+                                .as_ref()
+                                .map(|sc| sc.ability)
+                        } else {
+                            engine::ability_name_from_attack_kind(
+                                attack.kind,
+                                &state.combatants[actor],
+                            )
+                        }
+                    });
+                    engine::simple_attack_forecast_with_ability(
                         state,
                         actor,
                         target,
                         action.to_hit,
                         attack.kind,
+                        attack_ability,
                         action.reach,
                         attack.range,
                     )
@@ -770,7 +1026,7 @@ impl Ai {
                     score.control * target_value + score.damage * 0.35
                 }
             }
-            AiRole::Buff => (score.buff + score.control).max(0.0),
+            AiRole::Buff => (score.buff + score.defense + score.control).max(0.0),
             AiRole::Defense => {
                 let threatened = hp_percent(&state.combatants[actor]) < 60
                     || nearest_hostile_distance(state, actor) <= 5;
@@ -820,12 +1076,22 @@ impl Ai {
                 let forecast = if !engine::combatant_has_modifier_sources(state, actor)
                     && !engine::combatant_has_modifier_sources(state, target)
                 {
-                    engine::simple_attack_forecast(
+                    let attack_ability = if engine::is_spell_attack(tags, &effect.to_hit) {
+                        state.combatants[actor]
+                            .creature
+                            .spellcasting
+                            .as_ref()
+                            .map(|sc| sc.ability)
+                    } else {
+                        engine::ability_name_from_attack_kind(effect.kind, &state.combatants[actor])
+                    };
+                    engine::simple_attack_forecast_with_ability(
                         state,
                         actor,
                         target,
                         *to_hit,
                         effect.kind,
+                        attack_ability,
                         5,
                         range.map(|range| [range, range]),
                     )
@@ -907,6 +1173,32 @@ impl Ai {
                 heal: *amount,
                 ..Score::default()
             },
+            PlanEffect::TempHp(amount) => {
+                let current = f64::from(state.combatants[target].temp_hp.max(0));
+                let gain = (*amount - current).max(0.0);
+                Score {
+                    defense: gain * 0.7,
+                    ..Score::default()
+                }
+            }
+            PlanEffect::Teleport {
+                range_ft,
+                require_sight,
+            } => {
+                let threatened = nearest_hostile_distance(state, actor) <= 5
+                    || hp_percent(&state.combatants[actor]) < 50;
+                if threatened
+                    && choose_teleport_destination(state, actor, *range_ft, *require_sight)
+                        .is_some()
+                {
+                    Score {
+                        defense: 2.5,
+                        ..Score::default()
+                    }
+                } else {
+                    Score::default()
+                }
+            }
             PlanEffect::Condition {
                 condition,
                 on_self,
@@ -995,14 +1287,17 @@ impl Ai {
                 log,
             ),
             PlannedKind::Ability(resolved) => {
+                let sustain = is_sustaining(state, actor, action);
                 let targets = self.ability_targets(state, actor, action, target);
-                let center = if action.target_type == TargetType::Zone {
+                let center = if let Some((range_ft, require_sight)) = teleport_spec(action) {
+                    choose_teleport_destination(state, actor, range_ft, require_sight)
+                } else if action.target_type == TargetType::Zone {
                     Some(state.combatants[target].position())
                 } else {
                     None
                 };
                 let option = option.or_else(|| best_option(state, actor, action, target));
-                engine::use_planned_ability(
+                engine::use_planned_ability_with_sustain(
                     state,
                     actor,
                     resolved,
@@ -1010,6 +1305,7 @@ impl Ai {
                     center.as_ref(),
                     option,
                     action.slot_level,
+                    sustain,
                     rng,
                     log,
                 )
@@ -1025,6 +1321,11 @@ impl Ai {
         primary: usize,
     ) -> Vec<usize> {
         if action.target_type == TargetType::SelfTarget {
+            // A self-origin area aims at the chosen victim; the engine turns
+            // that into a facing and never targets the anchor itself.
+            if action.self_source_area && primary != actor {
+                return vec![primary];
+            }
             return vec![actor];
         }
         if action.target_type == TargetType::Zone {
@@ -1271,6 +1572,7 @@ impl Ai {
                 &owned_positions
             }
         };
+        let spatial_route = engine::spatial_route_query(state, actor);
         let mut candidates: Vec<(i32, Position)> = Vec::new();
         for position in positions {
             if *position == start {
@@ -1280,17 +1582,23 @@ impl Ai {
             if blocked.contains(position) {
                 continue;
             }
-            let Some(cost) = space.route_cost(&start, position, &blocked) else {
+            let Some(cost) = spatial_route
+                .as_ref()
+                .map(|query| query.cost_within(position, budget))
+                .unwrap_or_else(|| {
+                    space
+                        .route_cost(&start, position, &blocked)
+                        .filter(|&cost| cost <= budget)
+                })
+            else {
                 continue;
             };
-            if cost <= budget {
-                candidates.push((cost, position.clone()));
-            }
+            candidates.push((cost, position.clone()));
         }
         if candidates.is_empty() {
             return Ok(());
         }
-        let mut best: Option<(f64, i32, Position)> = None;
+        let mut best: Option<(f64, u32, Position)> = None;
         for (cost, position) in candidates {
             if !fleeing {
                 if let Some(post) = guard_zone.as_deref() {
@@ -1348,8 +1656,20 @@ impl Ai {
             } else {
                 -f64::from(cost) * 0.01
             };
-            if best.as_ref().is_none_or(|(value, _, _)| score > *value) {
-                best = Some((score, cost, position));
+            // DEC-B2-19: identical scores prefer the position with less zone
+            // threat. With no zones every threat is 0, so the first candidate
+            // still wins and legacy movement is byte-identical; the query is
+            // skipped entirely so a zone-free encounter never touches it.
+            let threat = if state.zones.is_empty() {
+                0
+            } else {
+                engine::zone_threat_at(state, &position, actor)
+            };
+            let better = best.as_ref().is_none_or(|(value, best_threat, _)| {
+                score > *value || (score == *value && threat < *best_threat)
+            });
+            if better {
+                best = Some((score, threat, position));
             }
         }
         let Some((_, _, destination)) = best else {
@@ -1386,22 +1706,36 @@ impl Ai {
             .filter(|(index, combatant)| *index != actor && !combatant.is_dead())
             .map(|(_, combatant)| combatant.position())
             .collect();
-        let mut best: Option<(i32, Position)> = None;
+        let spatial_route = engine::spatial_route_query(state, actor);
+        let mut best: Option<(i32, u32, Position)> = None;
         for position in space.zone_positions(zone) {
             if position == start || blocked.contains(&position) {
                 continue;
             }
-            let Some(cost) = space.route_cost(&start, &position, &blocked) else {
+            let Some(cost) = spatial_route
+                .as_ref()
+                .map(|query| query.cost_within(&position, budget))
+                .unwrap_or_else(|| {
+                    space
+                        .route_cost(&start, &position, &blocked)
+                        .filter(|&cost| cost <= budget)
+                })
+            else {
                 continue;
             };
-            if cost > budget {
-                continue;
-            }
-            if best.as_ref().is_none_or(|(best_cost, _)| cost < *best_cost) {
-                best = Some((cost, position));
+            let threat = if state.zones.is_empty() {
+                0
+            } else {
+                engine::zone_threat_at(state, &position, actor)
+            };
+            let better = best.as_ref().is_none_or(|(best_cost, best_threat, _)| {
+                cost < *best_cost || (cost == *best_cost && threat < *best_threat)
+            });
+            if better {
+                best = Some((cost, threat, position));
             }
         }
-        let Some((_, destination)) = best else {
+        let Some((_, _, destination)) = best else {
             return Ok(());
         };
         let move_target = match &destination {

@@ -10,6 +10,43 @@ pub(super) struct CollectedModifier {
     pub(super) label: String,
     pub(super) key: String,
     pub(super) origin_condition: Option<String>,
+    pub(super) expr_owner: Option<usize>,
+}
+
+pub(super) fn aura_matches_recipient(
+    state: &EncounterState,
+    bearer: usize,
+    recipient: usize,
+    aura: &PassiveAura,
+) -> bool {
+    let bearer_state = &state.combatants[bearer];
+    if !bearer_state.is_active() {
+        return false;
+    }
+    if aura.active_while_conscious && (bearer_state.hp <= 0 || is_incapacitated(state, bearer)) {
+        return false;
+    }
+    if bearer == recipient {
+        return aura.include_self;
+    }
+    match aura.side {
+        Some(TargetSide::Ally) => {
+            if bearer_state.side != state.combatants[recipient].side {
+                return false;
+            }
+        }
+        Some(TargetSide::Enemy) => {
+            if bearer_state.side == state.combatants[recipient].side {
+                return false;
+            }
+        }
+        Some(TargetSide::Any) | None => {}
+    }
+    if state.space().is_none() {
+        return true;
+    }
+    distance_between(state, Some(bearer), Some(recipient))
+        .is_some_and(|distance| distance <= aura.radius_ft)
 }
 
 pub(super) fn modifier_filter_matches(filter: &ModifierFilter, context: &PredicateContext) -> bool {
@@ -17,6 +54,16 @@ pub(super) fn modifier_filter_matches(filter: &ModifierFilter, context: &Predica
         let matches = context
             .ability
             .is_some_and(|ability| abilities.contains(&ability));
+        if !matches {
+            return false;
+        }
+    }
+    if let Some(skills) = &filter.skill {
+        let matches = context.skill.as_deref().is_some_and(|skill| {
+            skills
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(skill))
+        });
         if !matches {
             return false;
         }
@@ -85,7 +132,9 @@ pub(super) fn collect_modifiers(
         let mut condition_ids = Vec::new();
         collect_condition_chain(&state.content, &instance.condition, &mut condition_ids);
         for condition_id in condition_ids {
-            if state.combatants[owner].is_immune_to_condition(&condition_id) {
+            if state.combatants[owner].is_immune_to_condition(&condition_id)
+                || condition_granted_immunity(state, owner, &condition_id).is_some()
+            {
                 continue;
             }
             let Some(def) = state.content.conditions.get(&condition_id) else {
@@ -115,6 +164,7 @@ pub(super) fn collect_modifiers(
                     label: def.display_name().to_string(),
                     key,
                     origin_condition: Some(instance.condition.clone()),
+                    expr_owner: None,
                 });
             }
         }
@@ -159,9 +209,78 @@ pub(super) fn collect_modifiers(
                 label: ability.display_name().to_string(),
                 key,
                 origin_condition: None,
+                expr_owner: None,
             });
         }
     }
+
+    // Scan passive auras from all active bearers in range (same-id auras do not stack;
+    // highest CHA modifier bearer wins when multiple overlap).
+    let mut best_auras: BTreeMap<(String, usize), (i32, CollectedModifier)> = BTreeMap::new();
+    for (bearer_idx, bearer) in state.combatants.iter().enumerate() {
+        let b_actions = bearer.creature.actions.as_deref().unwrap_or(&[]);
+        let b_features = bearer.creature.features.as_deref().unwrap_or(&[]);
+        for entry in b_actions.iter().chain(b_features.iter()) {
+            let ability: &Ability = match entry {
+                AbilityEntry::Inline(ability) => ability,
+                AbilityEntry::Ref(reference) => {
+                    let Some(ability) = state.content.abilities.get(&reference.reference) else {
+                        continue;
+                    };
+                    ability
+                }
+            };
+            if ability.activation != Activation::Passive {
+                continue;
+            }
+            let Some(aura) = &ability.aura else {
+                continue;
+            };
+            if aura.modifiers.is_empty() || !aura_matches_recipient(state, bearer_idx, owner, aura)
+            {
+                continue;
+            }
+            let rank = bearer.creature.ability_modifier(AbilityName::Cha);
+            for (modifier_index, modifier) in aura.modifiers.iter().enumerate() {
+                if modifier.applies != applies {
+                    continue;
+                }
+                if !modifier_filter_matches_opt(&modifier.filter, context) {
+                    continue;
+                }
+                if let Some(when) = &modifier.when {
+                    if !eval_predicate(state, when, context) {
+                        continue;
+                    }
+                }
+                let key = format!(
+                    "aura:{}:bearer:{bearer_idx}:mod:{modifier_index}",
+                    ability.id
+                );
+                if !modifier_once_available(state, owner, &key, modifier.once_per) {
+                    continue;
+                }
+                let collected = CollectedModifier {
+                    modifier: modifier.clone(),
+                    label: format!("{} ({})", ability.display_name(), bearer.name),
+                    key,
+                    origin_condition: None,
+                    expr_owner: Some(bearer_idx),
+                };
+                let dedup_key = (ability.id.clone(), modifier_index);
+                match best_auras.get(&dedup_key) {
+                    Some((prev_rank, _)) if *prev_rank >= rank => {}
+                    _ => {
+                        best_auras.insert(dedup_key, (rank, collected));
+                    }
+                }
+            }
+        }
+    }
+    for (_, (_, collected)) in best_auras {
+        out.push(collected);
+    }
+
     if let Some(source) = source {
         for (modifier_index, modifier) in source.modifiers.iter().enumerate() {
             if modifier.applies != applies {
@@ -184,6 +303,7 @@ pub(super) fn collect_modifiers(
                 label: source.name.clone(),
                 key,
                 origin_condition: None,
+                expr_owner: None,
             });
         }
     }
@@ -319,13 +439,24 @@ pub(super) fn flat_bonus_term(value: i32, label: impl Into<String>) -> BonusTerm
     }
 }
 
+pub(super) fn negate_roll_record(mut record: RollRecord) -> RollRecord {
+    record.total = -record.total;
+    record.modifier = -record.modifier;
+    if let Some((lhs, _)) = record.text.split_once('=') {
+        record.text = format!("-{lhs}={}", record.total);
+    } else {
+        record.text = record.total.to_string();
+    }
+    record
+}
+
 pub(super) fn roll_bonus_terms(
     state: &EncounterState,
     owner: usize,
     modifiers: &[CollectedModifier],
     rng: &mut dyn DiceRng,
 ) -> Result<Vec<BonusTerm>> {
-    let context = score_context(&state.combatants[owner]);
+    let default_context = score_context(&state.combatants[owner]);
     let mut terms = Vec::new();
     for collected in modifiers {
         let modifier = &collected.modifier;
@@ -333,8 +464,24 @@ pub(super) fn roll_bonus_terms(
             .value
             .as_ref()
             .ok_or_else(|| anyhow!("modifier from `{}` has no value", collected.label))?;
-        let (_, expression) = evaluate_value(&context, value)?;
-        let record = expression.roll(rng);
+        let owned_ctx;
+        let context = if let Some(expr_owner) = collected.expr_owner {
+            owned_ctx = score_context(&state.combatants[expr_owner]);
+            &owned_ctx
+        } else {
+            &default_context
+        };
+        let (_, expression) = evaluate_value(context, value)?;
+        let mut record = expression.roll(rng);
+        if let Some(min_val) = modifier.min_value {
+            if record.total < min_val {
+                record.total = min_val;
+                record.text = min_val.to_string();
+            }
+        }
+        if modifier.effect == ModifierEffect::Penalty {
+            record = negate_roll_record(record);
+        }
         terms.push(BonusTerm {
             label: collected.label.clone(),
             record,
@@ -343,13 +490,15 @@ pub(super) fn roll_bonus_terms(
     Ok(terms)
 }
 
-pub(super) fn damage_roll_bonus(
+pub(super) fn damage_roll_modifiers(
     state: &EncounterState,
     owner: usize,
     source: Option<&EffectSource>,
+    attack: Option<&AttackFacts>,
     damage_type: Option<&str>,
+    ability: Option<AbilityName>,
     rng: &mut dyn DiceRng,
-) -> Result<Option<BonusTerm>> {
+) -> Result<(Option<BonusTerm>, Option<String>, Option<i32>)> {
     let context = PredicateContext {
         self_idx: owner,
         actor: owner,
@@ -357,44 +506,76 @@ pub(super) fn damage_roll_bonus(
         attacker: None,
         linked: None,
         source: None,
-        attack: AttackFacts::default(),
+        attack: attack.cloned().unwrap_or_default(),
         has_advantage: false,
         has_disadvantage: false,
         damage_dealt: 0,
         slot_level: source.and_then(|source| source.slot_level),
         current_attack_total: None,
         current_ac: None,
-        ability: None,
+        ability,
+        skill: None,
         damage_type: damage_type.map(ToString::to_string),
         source_tags: source.map(|source| source.tags.clone()).unwrap_or_default(),
+        source_has_any_component: false,
     };
     let modifiers = collect_modifiers(state, owner, ModifierApplies::DamageRoll, &context, source);
     let context_expr = score_context(&state.combatants[owner]);
     let mut total = 0;
     let mut labels = Vec::new();
+    let mut halved_by = None;
+    let mut min_total: Option<i32> = None;
     for collected in &modifiers {
-        if collected.modifier.effect != ModifierEffect::Bonus {
-            continue;
-        }
-        if let Some(value) = &collected.modifier.value {
-            let (_, expression) = evaluate_value(&context_expr, value)?;
-            let record = expression.roll(rng);
-            total += record.total;
-            labels.push(format!("{}[{}]", record.total, collected.label));
+        match collected.modifier.effect {
+            ModifierEffect::Half => {
+                if halved_by.is_none() {
+                    halved_by = Some(collected.label.clone());
+                }
+            }
+            ModifierEffect::Bonus | ModifierEffect::Penalty => {
+                let sign = if collected.modifier.effect == ModifierEffect::Penalty {
+                    -1
+                } else {
+                    1
+                };
+                if let Some(value) = &collected.modifier.value {
+                    let owned_ctx;
+                    let eval_ctx = if let Some(expr_owner) = collected.expr_owner {
+                        owned_ctx = score_context(&state.combatants[expr_owner]);
+                        &owned_ctx
+                    } else {
+                        &context_expr
+                    };
+                    let (_, expression) = evaluate_value(eval_ctx, value)?;
+                    let record = expression.roll(rng);
+                    let mut raw = record.total;
+                    if let Some(min_val) = collected.modifier.min_value {
+                        raw = raw.max(min_val);
+                    }
+                    let delta = sign * raw;
+                    total += delta;
+                    labels.push(format!("{delta:+}[{}]", collected.label));
+                }
+                if let Some(floor) = collected.modifier.min_total {
+                    min_total = Some(min_total.map_or(floor, |current| current.max(floor)));
+                }
+            }
+            _ => continue,
         }
     }
-    if total == 0 {
-        Ok(None)
+    let bonus = if total == 0 {
+        None
     } else {
-        Ok(Some(BonusTerm {
+        Some(BonusTerm {
             label: labels.join(","),
             record: RollRecord {
                 formula: "bonus".to_string(),
                 dice: Vec::new(),
                 modifier: total,
                 total,
-                text: format!("+{total}"),
+                text: format!("{total:+}"),
             },
-        }))
-    }
+        })
+    };
+    Ok((bonus, halved_by, min_total))
 }
