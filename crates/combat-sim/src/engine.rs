@@ -53,6 +53,10 @@ pub trait LogSink {
             self.emit(&format!("{args}"));
         }
     }
+
+    /// Record structured post-mitigation damage settlement before HP clamping.
+    #[doc(hidden)]
+    fn record_damage(&mut self, _target: &str, _source: &str, _total: i32, _absorbed: i32) {}
 }
 
 impl LogSink for Vec<String> {
@@ -337,9 +341,8 @@ mod zones;
 mod zones_end;
 
 pub use abilities::*;
-// Shared with `crate::ai`: the planner must classify self-origin areas the
-// same way the engine does, without a second copy of the predicate.
-pub(crate) use abilities::is_self_source_area;
+// Shared with `crate::ai` and `crate::projection`.
+pub(crate) use abilities::{can_afford_ability, is_self_source_area};
 pub use actions::*;
 pub use attack::*;
 pub(crate) use attack::{is_spell_attack, simple_attack_forecast_with_ability};

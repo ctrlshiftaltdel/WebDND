@@ -3392,3 +3392,682 @@ fn r2_reg9_sandboxed_independent_subprocess_full_lifecycle_and_negative_control(
 
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
+
+// ============================================================================
+// PR #12 Round-3 Review Regression Tests (#1 – #4)
+// ============================================================================
+
+/// Round-3 Regression #1 (P1): Per-observer visibility must evaluate BOTH
+/// region reachability (doors/walls/darkness) AND `can_see` (invisibility /
+/// truesight) per observer independently before unioning across controlled
+/// combatants. Two observers who individually cannot see an enemy must NEVER
+/// combine one observer's truesight with another observer's room access.
+#[test]
+fn r3_reg1_per_observer_visibility_prevents_merged_truesight_and_room_access() {
+    let empty_mem = PlayerObservationMemory::default();
+
+    let build_state = |door_locked: bool| {
+        let mut state = load_paired_zones_state("A", door_locked);
+        let hero_idx = state.find_index("Hero").unwrap();
+        Arc::make_mut(&mut state.combatants[hero_idx].creature).senses =
+            Some("truesight 60 ft.".into());
+        let enemy_idx = state.find_index("Gilded Gargoyle").unwrap();
+        state.combatants[enemy_idx]
+            .conditions
+            .push(ActiveCondition {
+                condition: "invisible".into(),
+                source: None,
+                linked: None,
+                duration: None,
+                save_ends: None,
+                ends_on: Vec::new(),
+                created_by: None,
+                cast_level: None,
+                concentration: false,
+                applied_round: 1,
+                charges: None,
+                notes: None,
+            });
+        state.zones.push(ActiveZone {
+            id: "gargoyle-aura".into(),
+            ability: "spirit-guardians".into(),
+            source: Some("Gilded Gargoyle".into()),
+            cast_level: Some(3),
+            geometry: ZoneGeometry::Area {
+                shape: AreaShape::Sphere,
+                size_ft: 15,
+                width_ft: None,
+            },
+            origin: ZoneOrigin::Caster {
+                name: "Gilded Gargoyle".into(),
+            },
+            follow_caster: true,
+            tags: vec![ZoneTag::DifficultTerrain],
+            dc: None,
+            remaining_rounds: Some(10),
+            concentration: true,
+            fired: BTreeMap::new(),
+            created_round: 1,
+            side: None,
+            anchored: false,
+            immune: Vec::new(),
+            manual: None,
+            damage_pool_remaining: None,
+            charge_stacks: 0,
+        });
+        state
+    };
+
+    let gargoyle_event = combat_sim::memory::CombatEvent {
+        kind: CombatEventKind::Condition,
+        actor: Some("Gilded Gargoyle".into()),
+        target: Some("Gilded Gargoyle".into()),
+        ability: None,
+        amount: None,
+        temp_hp_absorbed: None,
+        condition: Some("invisible".into()),
+        condition_added: Some(true),
+        reaction_taken: None,
+        detail: "Gilded Gargoyle gains invisible".into(),
+        is_public: true,
+        actor_only: false,
+    };
+
+    // 1. Locked door: Hero (hall, truesight 60 ft.), Ally (vault-alpha, normal senses),
+    //    Gilded Gargoyle (vault-alpha, invisible). Neither can see Gargoyle alone OR merged.
+    let locked = build_state(true);
+    for (label, controlled) in [
+        ("Hero-only", vec!["Hero"]),
+        ("Ally-only", vec!["Ally"]),
+        ("Hero+Ally", vec!["Hero", "Ally"]),
+    ] {
+        let view = project_player_view(&PlayerViewInput {
+            state: &locked,
+            controlled_combatants: controlled.into_iter().map(String::from).collect(),
+            identified_ids: ["warden_a".to_string()].into_iter().collect(),
+            appearances: BTreeMap::new(),
+            known_facts: BTreeSet::new(),
+            last_observed: &empty_mem,
+            pending: None,
+            preview: None,
+            events: std::slice::from_ref(&gargoyle_event),
+        });
+        assert!(
+            view.combatants.iter().all(|c| c.is_controlled),
+            "{label} behind locked door must not expose invisible Gilded Gargoyle: {:?}",
+            view.combatants
+        );
+        assert!(
+            view.events.is_empty(),
+            "{label} behind locked door must not authorize Gargoyle's events: {:?}",
+            view.events
+        );
+        let raw = serde_json::to_string(&view).unwrap();
+        assert!(
+            !raw.contains("Gilded Gargoyle"),
+            "{label} behind locked door leaked Gargoyle name or caster origin: {raw}"
+        );
+    }
+
+    // 2. Unlock/open the door: Hero's truesight now reaches vault-alpha, so BOTH
+    //    Hero-only and Hero+Ally visually see Gilded Gargoyle (with `invisible`).
+    let unlocked = build_state(false);
+    for (label, controlled) in [
+        ("Hero-only", vec!["Hero"]),
+        ("Hero+Ally", vec!["Hero", "Ally"]),
+    ] {
+        let view = project_player_view(&PlayerViewInput {
+            state: &unlocked,
+            controlled_combatants: controlled.into_iter().map(String::from).collect(),
+            identified_ids: ["warden_a".to_string()].into_iter().collect(),
+            appearances: BTreeMap::new(),
+            known_facts: BTreeSet::new(),
+            last_observed: &empty_mem,
+            pending: None,
+            preview: None,
+            events: std::slice::from_ref(&gargoyle_event),
+        });
+        let gargoyle = view
+            .combatants
+            .iter()
+            .find(|c| c.display_name == "Gilded Gargoyle")
+            .unwrap_or_else(|| panic!("{label} with unlocked door must see Gilded Gargoyle"));
+        assert!(!gargoyle.sensed_only);
+        assert!(gargoyle.conditions.contains(&"invisible".to_string()));
+        assert!(
+            !view.events.is_empty(),
+            "{label} with unlocked door should authorize Gargoyle's visual event"
+        );
+    }
+}
+
+/// Round-3 Regression #2 (P1): `ExploredUnseen` terrain memory must NOT expose
+/// the `Fixed` origin of a newly created `ActiveZone` after the door is closed.
+/// Both Grid and Zones modes must keep paired `ExploredUnseen` origins
+/// byte-identical until the door is reopened.
+#[test]
+fn r3_reg2_explored_unseen_terrain_memory_hides_new_active_zone_origins() {
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    let make_fixed_zone = |id: &str, pos: Position| ActiveZone {
+        id: id.into(),
+        ability: "entangle".into(),
+        source: None,
+        cast_level: Some(1),
+        geometry: ZoneGeometry::Area {
+            shape: AreaShape::Sphere,
+            size_ft: 30,
+            width_ft: None,
+        },
+        origin: ZoneOrigin::Fixed {
+            position: pos,
+            facing: None,
+        },
+        follow_caster: false,
+        tags: vec![ZoneTag::DifficultTerrain],
+        dc: None,
+        remaining_rounds: Some(10),
+        concentration: false,
+        fired: BTreeMap::new(),
+        created_round: 1,
+        side: None,
+        anchored: false,
+        immune: Vec::new(),
+        manual: None,
+        damage_pool_remaining: None,
+        charge_stacks: 0,
+    };
+
+    // --- Part A: Grid mode ---
+    let grid_open = load_paired_grid_state("A", true);
+    let seen_grid = project_player_view(&PlayerViewInput {
+        state: &grid_open,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let mut grid_mem = PlayerObservationMemory::default();
+    grid_mem.apply(&seen_grid.observation_delta);
+    assert!(grid_mem.cells.contains_key(&(4, 1)));
+    assert!(grid_mem.cells.contains_key(&(5, 1)));
+
+    // Close door and add a 30 ft sphere difficult-terrain zone at two different
+    // ExploredUnseen origins: (4,1) vs (5,1).
+    let mut grid_closed_1 = load_paired_grid_state("A", false);
+    grid_closed_1
+        .zones
+        .push(make_fixed_zone("dt-1", Position::Cell { x: 4, y: 1 }));
+    let mut grid_closed_2 = load_paired_grid_state("A", false);
+    grid_closed_2
+        .zones
+        .push(make_fixed_zone("dt-2", Position::Cell { x: 5, y: 1 }));
+
+    let gview_1 = project_player_view(&PlayerViewInput {
+        state: &grid_closed_1,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &grid_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let gview_2 = project_player_view(&PlayerViewInput {
+        state: &grid_closed_2,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &grid_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+
+    let cell_1_1 = gview_1.cells.iter().find(|c| c.x == 1 && c.y == 1).unwrap();
+    assert_eq!(cell_1_1.active_zones.len(), 1, "local effect visible");
+    assert!(
+        cell_1_1.active_zones[0].origin.is_none(),
+        "ExploredUnseen origin must remain hidden"
+    );
+    assert_eq!(
+        serde_json::to_value(&gview_1).unwrap(),
+        serde_json::to_value(&gview_2).unwrap(),
+        "Grid views with different ExploredUnseen ActiveZone origins must be byte-identical"
+    );
+
+    // Reopen door -> differences and exact origins are now revealed.
+    let mut grid_reopen_1 = load_paired_grid_state("A", true);
+    grid_reopen_1
+        .zones
+        .push(make_fixed_zone("dt-1", Position::Cell { x: 4, y: 1 }));
+    let mut grid_reopen_2 = load_paired_grid_state("A", true);
+    grid_reopen_2
+        .zones
+        .push(make_fixed_zone("dt-2", Position::Cell { x: 5, y: 1 }));
+    let gopen_1 = project_player_view(&PlayerViewInput {
+        state: &grid_reopen_1,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &grid_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let gopen_2 = project_player_view(&PlayerViewInput {
+        state: &grid_reopen_2,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &grid_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert_ne!(
+        serde_json::to_value(&gopen_1).unwrap(),
+        serde_json::to_value(&gopen_2).unwrap(),
+        "reopening door must reveal ActiveZone origin differences"
+    );
+    assert_eq!(
+        gopen_1
+            .cells
+            .iter()
+            .find(|c| c.x == 1 && c.y == 1)
+            .unwrap()
+            .active_zones[0]
+            .origin
+            .as_deref(),
+        Some("(4,1)")
+    );
+    assert_eq!(
+        gopen_2
+            .cells
+            .iter()
+            .find(|c| c.x == 1 && c.y == 1)
+            .unwrap()
+            .active_zones[0]
+            .origin
+            .as_deref(),
+        Some("(5,1)")
+    );
+
+    // --- Part B: Zones mode ---
+    // Add a symmetric door from hall to crypt-a so both vault-alpha and crypt-a
+    // are adjacent to hall behind doors and overlap hall with a 30 ft sphere.
+    let load_two_door_zones = |locked: bool| {
+        let mut s = load_paired_zones_state("A", locked);
+        let extra_edge = serde_norway::from_str(&format!(
+            "a: hall\nb: crypt-a\ndistance: 10\ndoor: {{ locked: {locked} }}\n"
+        ))
+        .expect("parse symmetric door edge");
+        Arc::make_mut(s.scene.as_mut().unwrap())
+            .edges
+            .push(extra_edge);
+        s.rebuild_caches();
+        s
+    };
+
+    let zones_explore = load_two_door_zones(false);
+    let seen_zones = project_player_view(&PlayerViewInput {
+        state: &zones_explore,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let mut zone_mem = PlayerObservationMemory::default();
+    zone_mem.apply(&seen_zones.observation_delta);
+    assert!(zone_mem.zones.contains_key("vault-alpha"));
+    assert!(zone_mem.zones.contains_key("crypt-a"));
+
+    let mut zones_closed_1 = load_two_door_zones(true);
+    zones_closed_1.zones.push(make_fixed_zone(
+        "zdt-1",
+        Position::Zone {
+            zone: "vault-alpha".into(),
+        },
+    ));
+    let mut zones_closed_2 = load_two_door_zones(true);
+    zones_closed_2.zones.push(make_fixed_zone(
+        "zdt-2",
+        Position::Zone {
+            zone: "crypt-a".into(),
+        },
+    ));
+
+    let zview_1 = project_player_view(&PlayerViewInput {
+        state: &zones_closed_1,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &zone_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let zview_2 = project_player_view(&PlayerViewInput {
+        state: &zones_closed_2,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &zone_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+
+    let hall_1 = zview_1.zones.iter().find(|z| z.id == "hall").unwrap();
+    assert_eq!(hall_1.active_zones.len(), 1);
+    assert!(hall_1.active_zones[0].origin.is_none());
+    assert_eq!(
+        serde_json::to_value(&zview_1).unwrap(),
+        serde_json::to_value(&zview_2).unwrap(),
+        "Zones views with different ExploredUnseen ActiveZone origins must be byte-identical"
+    );
+
+    // Reopen doors -> both origins are visible again and views differ.
+    let mut zones_reopen_1 = load_two_door_zones(false);
+    zones_reopen_1.zones.push(make_fixed_zone(
+        "zdt-1",
+        Position::Zone {
+            zone: "vault-alpha".into(),
+        },
+    ));
+    let mut zones_reopen_2 = load_two_door_zones(false);
+    zones_reopen_2.zones.push(make_fixed_zone(
+        "zdt-2",
+        Position::Zone {
+            zone: "crypt-a".into(),
+        },
+    ));
+    let zopen_1 = project_player_view(&PlayerViewInput {
+        state: &zones_reopen_1,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &zone_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let zopen_2 = project_player_view(&PlayerViewInput {
+        state: &zones_reopen_2,
+        controlled_combatants: controlled_hero,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &zone_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert_ne!(
+        serde_json::to_value(&zopen_1).unwrap(),
+        serde_json::to_value(&zopen_2).unwrap()
+    );
+    assert_eq!(
+        zopen_1
+            .zones
+            .iter()
+            .find(|z| z.id == "hall")
+            .unwrap()
+            .active_zones[0]
+            .origin
+            .as_deref(),
+        Some("vault-alpha")
+    );
+    assert_eq!(
+        zopen_2
+            .zones
+            .iter()
+            .find(|z| z.id == "hall")
+            .unwrap()
+            .active_zones[0]
+            .origin
+            .as_deref(),
+        Some("crypt-a")
+    );
+}
+
+/// Round-3 Regression #3 (P1): Damage events must report actual pre-clamping
+/// damage dealt (never leaking an enemy's exact HP when dropping to 0) and must
+/// redact temporary-HP absorption details for non-controlled targets while
+/// preserving them for the target's own controller.
+#[test]
+fn r3_reg3_damage_events_report_actual_total_and_redact_enemy_temp_hp_absorption() {
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let controlled_source: BTreeSet<String> = ["Source".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+    let attack = MemoryCommand::Attack(default_attack("Hero", "Source", Some("sword")));
+
+    let cases = [(30, 0), (30, 2), (1, 0), (2, 0)];
+    let mut hero_damage_texts = Vec::new();
+
+    for (init_hp, init_temp_hp) in cases {
+        let mut state = load_magic_missile_state("2024");
+        state.turn = 1; // Hero's turn
+        let src_idx = state.find_index("Source").unwrap();
+        state.combatants[src_idx].hp = init_hp;
+        state.combatants[src_idx].temp_hp = init_temp_hp;
+
+        let (next_state, deltas, events) =
+            match execute_command(&state, None, &attack, &ExecutionContext::seeded(3)) {
+                ExecutionOutcome::Settled {
+                    next_state,
+                    resource_deltas,
+                    events,
+                    ..
+                } => (next_state, resource_deltas, events),
+                other => panic!("case ({init_hp}/{init_temp_hp}) expected Settled, got {other:?}"),
+            };
+
+        let dmg_ev = events
+            .iter()
+            .find(|e| e.kind == CombatEventKind::Damage && e.target.as_deref() == Some("Source"))
+            .expect("must emit Damage event for Source");
+        assert_eq!(
+            dmg_ev.amount,
+            Some(4),
+            "case ({init_hp}/{init_temp_hp}) must record actual pre-clamping damage 4"
+        );
+
+        let hero_view = project_player_view(&PlayerViewInput {
+            state: &next_state,
+            controlled_combatants: controlled_hero.clone(),
+            identified_ids: ["source".to_string()].into_iter().collect(),
+            appearances: BTreeMap::new(),
+            known_facts: BTreeSet::new(),
+            last_observed: &empty_mem,
+            pending: None,
+            preview: None,
+            events: &events,
+        });
+        let hero_dmg = hero_view
+            .events
+            .iter()
+            .find(|e| e.kind == "damage")
+            .expect("Hero should see Source taking damage");
+        assert_eq!(
+            hero_dmg.detail, "Source takes 4 damage",
+            "case ({init_hp}/{init_temp_hp}) must not leak enemy HP or temp-HP balance"
+        );
+        hero_damage_texts.push(hero_dmg.detail.clone());
+
+        if init_temp_hp == 2 {
+            // Net ResourceDelta still records exact state diff for reconciliation.
+            let src_delta = deltas.iter().find(|d| d.combatant == "Source").unwrap();
+            assert_eq!(src_delta.hp_delta, -2);
+            assert_eq!(src_delta.temp_hp_delta, -2);
+
+            // Target's own controller STILL sees their own temp-HP absorption detail.
+            let source_view = project_player_view(&PlayerViewInput {
+                state: &next_state,
+                controlled_combatants: controlled_source.clone(),
+                identified_ids: BTreeSet::new(),
+                appearances: BTreeMap::new(),
+                known_facts: BTreeSet::new(),
+                last_observed: &empty_mem,
+                pending: None,
+                preview: None,
+                events: &events,
+            });
+            assert!(
+                source_view.events.iter().any(|e| e.kind == "damage"
+                    && e.detail == "Source takes 4 damage (2 absorbed by temporary HP)"),
+                "controlled target must still see its own temp-HP absorption: {:?}",
+                source_view.events
+            );
+        }
+    }
+
+    assert!(
+        hero_damage_texts.windows(2).all(|w| w[0] == w[1]),
+        "Hero's projected damage event must be identical across all 4 HP/temp-HP cases: {hero_damage_texts:?}"
+    );
+}
+
+/// Round-3 Regression #4 (P2): `available_actions` must include upcastable
+/// spells when base slot is 0 but a higher-level slot remains, omit them when
+/// all legal slots are 0, and preserve non-spell resource gating.
+#[test]
+fn r3_reg4_available_actions_includes_upcastable_spells_when_higher_slots_remain() {
+    let mut state = load_magic_missile_state("2024");
+    let controlled_source: BTreeSet<String> = ["Source".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+    let source_idx = state.find_index("Source").unwrap();
+
+    // Add a non-spell resource-gated ability (cost: ki = 1) to verify non-spell gating stays intact.
+    let ki_strike: Ability = serde_norway::from_str(
+        "id: ki-strike\nname: Ki Strike\nactivation: action\ntarget: {type: self}\ncost: {resource: ki, amount: 1}\n",
+    )
+    .expect("parse ki-strike ability");
+    Arc::make_mut(&mut state.combatants[source_idx].creature)
+        .features
+        .get_or_insert_with(Vec::new)
+        .push(AbilityEntry::Inline(Box::new(ki_strike)));
+    state.combatants[source_idx].resources.insert(
+        "ki".into(),
+        combat_sim::state::ResourceState {
+            current: 1,
+            max: 1,
+            recharge: combat_sim::content::schema::Recharge::Short,
+            short_rest_regain: None,
+        },
+    );
+
+    // Exhaust spell-slot-1, provide spell-slot-2 = 2 -> magic-missile is upcastable and listed.
+    state.combatants[source_idx]
+        .resources
+        .get_mut("spell-slot-1")
+        .unwrap()
+        .current = 0;
+    state.combatants[source_idx].resources.insert(
+        "spell-slot-2".into(),
+        combat_sim::state::ResourceState {
+            current: 2,
+            max: 2,
+            recharge: combat_sim::content::schema::Recharge::Long,
+            short_rest_regain: None,
+        },
+    );
+
+    let view_upcast = project_player_view(&PlayerViewInput {
+        state: &state,
+        controlled_combatants: controlled_source.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(
+        view_upcast
+            .available_actions
+            .iter()
+            .any(|a| a.id == "magic-missile" && a.kind == "ability"),
+        "upcastable magic-missile must appear when spell-slot-2 > 0: {:?}",
+        view_upcast.available_actions
+    );
+    assert!(
+        view_upcast
+            .available_actions
+            .iter()
+            .any(|a| a.id == "ki-strike"),
+        "non-spell resource ability must appear when ki = 1"
+    );
+
+    // Confirm casting magic-missile with slot=2 actually succeeds (opens Shield window).
+    let mut cast_lvl2 = default_cast("Source", "magic-missile", vec!["Hero"]);
+    cast_lvl2.slot = Some(2);
+    match execute_command(
+        &state,
+        None,
+        &MemoryCommand::Cast(cast_lvl2),
+        &ExecutionContext::seeded(21),
+    ) {
+        ExecutionOutcome::Pending { notice, .. } => {
+            assert_eq!(notice.who, "Hero");
+            assert_eq!(notice.reaction, "Shield");
+        }
+        other => panic!("upcasting magic-missile with slot=2 must succeed, got {other:?}"),
+    }
+
+    // Exhaust spell-slot-2 and ki -> both magic-missile and ki-strike disappear, claw remains.
+    state.combatants[source_idx]
+        .resources
+        .get_mut("spell-slot-2")
+        .unwrap()
+        .current = 0;
+    state.combatants[source_idx]
+        .resources
+        .get_mut("ki")
+        .unwrap()
+        .current = 0;
+
+    let view_empty = project_player_view(&PlayerViewInput {
+        state: &state,
+        controlled_combatants: controlled_source,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(view_empty.available_actions.iter().any(|a| a.id == "claw"));
+    assert!(
+        !view_empty
+            .available_actions
+            .iter()
+            .any(|a| a.id == "magic-missile"),
+        "magic-missile must disappear when all legal spell slots are 0"
+    );
+    assert!(
+        !view_empty
+            .available_actions
+            .iter()
+            .any(|a| a.id == "ki-strike"),
+        "non-spell ability must disappear when ki is 0"
+    );
+}

@@ -13,6 +13,7 @@ mod entrypoints;
 mod resolution;
 mod targeting;
 
+pub(crate) use casting::can_afford_ability;
 pub(super) use casting::{
     check_manual_spell_cast, check_slot_spell_turn, check_spell_turn, cost_slot_level,
     ensure_dispel_caster_has_spellcasting, plan_spell_cast, record_spell_turn, replace_main_dice,

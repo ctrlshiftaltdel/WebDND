@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::content::schema::{MetamagicKind, ZoneSide};
-use crate::engine::{self, AttackOptions, UnarmedOptions, UseOptions, ZoneCastOptions};
+use crate::engine::{self, AttackOptions, LogSink, UnarmedOptions, UseOptions, ZoneCastOptions};
 use crate::reactions::{
     AnsweredReaction, DieRoll, ReactionReplay, ReactionWindow, ReplayError, ReplayOutcome,
 };
@@ -489,6 +489,42 @@ struct ReplayRulings {
     disadvantage: bool,
 }
 
+/// Structured damage record captured at engine settlement before HP clamping.
+#[derive(Debug, Clone)]
+struct RecordedDamage {
+    target: String,
+    source: String,
+    total: i32,
+    absorbed: i32,
+}
+
+#[derive(Default)]
+struct MemoryLogSink {
+    lines: Vec<String>,
+    damages: Vec<RecordedDamage>,
+}
+
+impl LogSink for MemoryLogSink {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn emit(&mut self, line: &str) {
+        self.lines.push(line.to_string());
+    }
+
+    fn record_damage(&mut self, target: &str, source: &str, total: i32, absorbed: i32) {
+        if total > 0 {
+            self.damages.push(RecordedDamage {
+                target: target.to_string(),
+                source: source.to_string(),
+                total,
+                absorbed,
+            });
+        }
+    }
+}
+
 /// Execute one combat command purely in memory with zero file I/O.
 ///
 /// The input `state` and `pending` are never modified.
@@ -642,8 +678,8 @@ fn run_with_replay(
     let mut rng = replay.dice(make_rng(Some(seed)), rolls_prefix, true);
     trial.reaction_replay = Some(replay);
 
-    let mut lines = Vec::new();
-    let action_result = run_inner_command(&mut trial, command, rulings, &mut rng, &mut lines);
+    let mut sink = MemoryLogSink::default();
+    let action_result = run_inner_command(&mut trial, command, rulings, &mut rng, &mut sink);
     let Some(replay) = trial.reaction_replay.take() else {
         return ExecutionOutcome::Rejected {
             reason: RejectionReason::ReplayMismatch,
@@ -694,9 +730,16 @@ fn run_with_replay(
         return ExecutionOutcome::Rejected { reason: err };
     }
 
-    trial.log.extend(lines.iter().cloned());
+    trial.log.extend(sink.lines.iter().cloned());
     let resource_deltas = compute_resource_deltas(original_state, &trial);
-    let events = build_events(original_state, command, &choices, &resource_deltas, &lines);
+    let events = build_events(
+        original_state,
+        command,
+        &choices,
+        &resource_deltas,
+        &sink.damages,
+        &sink.lines,
+    );
     let dice_rolls = all_rolls.into_iter().map(Into::into).collect();
 
     ExecutionOutcome::Settled {
@@ -712,13 +755,13 @@ fn run_inner_command(
     command: &MemoryCommand,
     rulings: ReplayRulings,
     rng: &mut dyn crate::dice::DiceRng,
-    lines: &mut Vec<String>,
+    sink: &mut MemoryLogSink,
 ) -> std::result::Result<(), RejectionReason> {
     match command {
         MemoryCommand::Attack(req) => {
             let attacker = canonical_name(state, &req.attacker)
                 .map_err(|_| RejectionReason::UnknownCombatant)?;
-            if let Err(err) = check_action_turn(state, &attacker, false, lines) {
+            if let Err(err) = check_action_turn(state, &attacker, false, &mut sink.lines) {
                 let text = format!("{err:#}");
                 if text.contains("turn") {
                     return Err(RejectionReason::NotYourTurn);
@@ -737,7 +780,7 @@ fn run_inner_command(
                     use_bi: req.use_bi,
                     use_inspiration: req.use_inspiration,
                 };
-                return engine::attack_unarmed(state, &attacker, &target, &options, rng, lines)
+                return engine::attack_unarmed(state, &attacker, &target, &options, rng, sink)
                     .map_err(|err| RejectionReason::RuleRefused {
                         detail: format!("{err:#}"),
                     });
@@ -758,7 +801,7 @@ fn run_inner_command(
                     use_inspiration: req.use_inspiration,
                 };
                 return engine::attack_offhand_with_options(
-                    state, &attacker, &target, attack, &options, rng, lines,
+                    state, &attacker, &target, attack, &options, rng, sink,
                 )
                 .map_err(|err| RejectionReason::RuleRefused {
                     detail: format!("{err:#}"),
@@ -775,7 +818,7 @@ fn run_inner_command(
                     use_inspiration: req.use_inspiration,
                 };
                 return engine::attack_adjacent_with_options(
-                    state, &attacker, &target, attack, &options, rng, lines,
+                    state, &attacker, &target, attack, &options, rng, sink,
                 )
                 .map_err(|err| RejectionReason::RuleRefused {
                     detail: format!("{err:#}"),
@@ -791,9 +834,9 @@ fn run_inner_command(
                 use_inspiration: req.use_inspiration,
             };
             if req.one {
-                engine::attack_one(state, &attacker, &target, attack, &options, rng, lines)
+                engine::attack_one(state, &attacker, &target, attack, &options, rng, sink)
             } else {
-                engine::attack(state, &attacker, &target, attack, &options, rng, lines)
+                engine::attack(state, &attacker, &target, attack, &options, rng, sink)
             }
             .map_err(|err| RejectionReason::RuleRefused {
                 detail: format!("{err:#}"),
@@ -802,7 +845,7 @@ fn run_inner_command(
         MemoryCommand::Cast(req) => {
             let who =
                 canonical_name(state, &req.who).map_err(|_| RejectionReason::UnknownCombatant)?;
-            if let Err(err) = check_turn(state, &who, &req.ability, false, lines) {
+            if let Err(err) = check_turn(state, &who, &req.ability, false, &mut sink.lines) {
                 let text = format!("{err:#}");
                 if text.contains("turn") {
                     return Err(RejectionReason::NotYourTurn);
@@ -841,7 +884,7 @@ fn run_inner_command(
                 &options,
                 rulings.confirm_manual,
                 rng,
-                lines,
+                sink,
             )
             .map_err(|err| RejectionReason::RuleRefused {
                 detail: format!("{err:#}"),
@@ -943,6 +986,7 @@ fn build_events(
     command: &MemoryCommand,
     choices: &[RecordedReactionAnswer],
     resource_deltas: &[ResourceDelta],
+    recorded_damages: &[RecordedDamage],
     lines: &[String],
 ) -> Vec<CombatEvent> {
     let mut events = Vec::new();
@@ -1023,13 +1067,51 @@ fn build_events(
         });
     }
 
-    // 3. Per-target observable effects (HP + temporary HP absorption and
-    //    condition changes); resource pool spends remain server-internal.
+    // 3a. Structured damage recorded directly at engine settlement before HP
+    //     clamping (so lethal overkill reports actual damage without leaking
+    //     the target's exact remaining HP, and projection can redact enemy
+    //     temp-HP absorption).
+    for dmg in recorded_damages {
+        let detail = if dmg.absorbed >= dmg.total && dmg.absorbed > 0 {
+            format!(
+                "{} takes {} damage (absorbed by temporary HP)",
+                dmg.target, dmg.total
+            )
+        } else if dmg.absorbed > 0 {
+            format!(
+                "{} takes {} damage ({} absorbed by temporary HP)",
+                dmg.target, dmg.total, dmg.absorbed
+            )
+        } else {
+            format!("{} takes {} damage", dmg.target, dmg.total)
+        };
+        let actor = (!dmg.source.is_empty())
+            .then(|| dmg.source.clone())
+            .or_else(|| primary_actor.clone());
+        events.push(CombatEvent {
+            kind: CombatEventKind::Damage,
+            actor,
+            target: Some(dmg.target.clone()),
+            ability: primary_ability.clone(),
+            amount: Some(dmg.total),
+            temp_hp_absorbed: (dmg.absorbed > 0).then_some(dmg.absorbed),
+            condition: None,
+            condition_added: None,
+            reaction_taken: None,
+            detail,
+            is_public: true,
+            actor_only: false,
+        });
+    }
+
+    // 3b. Per-target fallback damage (for non-roll HP reductions), healing, and
+    //     condition changes; resource pool spends remain server-internal.
     for delta in resource_deltas {
+        let recorded_for_target = recorded_damages.iter().any(|d| d.target == delta.combatant);
         let hp_lost = (-delta.hp_delta).max(0);
         let temp_lost = (-delta.temp_hp_delta).max(0);
         let total_damage = hp_lost + temp_lost;
-        if total_damage > 0 {
+        if !recorded_for_target && total_damage > 0 {
             let detail = if temp_lost > 0 && hp_lost == 0 {
                 format!(
                     "{} takes {total_damage} damage (absorbed by temporary HP)",

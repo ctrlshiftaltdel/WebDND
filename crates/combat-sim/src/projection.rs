@@ -402,28 +402,34 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
 
     let mut visible_cell_set = BTreeSet::new();
     let mut visible_zone_set = BTreeSet::new();
+    let mut per_observer_cells: BTreeMap<usize, BTreeSet<(i32, i32)>> = BTreeMap::new();
+    let mut per_observer_zones: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut grid_dims: Option<(i32, i32)> = None;
 
     let mode = match state.space() {
         Some(SpaceView::Grid(grid_space)) => {
             let grid = grid_space.map();
             grid_dims = Some((grid.width, grid.height));
-            for y in 0..grid.height {
-                for x in 0..grid.width {
-                    if observers
-                        .iter()
-                        .any(|&obs| can_observer_see_cell(state, &grid_space, obs, x, y))
-                    {
-                        visible_cell_set.insert((x, y));
+            for &obs in &observers {
+                let mut obs_cells = BTreeSet::new();
+                for y in 0..grid.height {
+                    for x in 0..grid.width {
+                        if can_observer_see_cell(state, &grid_space, obs, x, y) {
+                            obs_cells.insert((x, y));
+                            visible_cell_set.insert((x, y));
+                        }
                     }
                 }
+                per_observer_cells.insert(obs, obs_cells);
             }
             ProjectionMode::Grid
         }
         Some(SpaceView::Zones(_)) | None => {
             if let Some(scene) = state.scene.as_deref() {
                 for &obs in &observers {
+                    let mut obs_zones = BTreeSet::new();
                     let obs_zone = &state.combatants[obs].zone;
+                    obs_zones.insert(obs_zone.clone());
                     visible_zone_set.insert(obs_zone.clone());
                     for edge in &scene.edges {
                         let door_locked = edge.door.as_ref().is_some_and(|d| d.locked);
@@ -442,10 +448,12 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                                 zone: target_zone.clone(),
                             };
                             if can_observer_see_position(state, obs, &target_pos, edge.distance) {
+                                obs_zones.insert(target_zone.clone());
                                 visible_zone_set.insert(target_zone.clone());
                             }
                         }
                     }
+                    per_observer_zones.insert(obs, obs_zones);
                 }
             }
             ProjectionMode::Zones
@@ -453,6 +461,10 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
     };
 
     // Distinguish visually seen combatants from tremorsense-only detections.
+    // Each observer is evaluated independently for BOTH region reachability
+    // (doors/walls/light/obscurement) AND target perception (`can_see`) before
+    // merging, so two observers who individually cannot see a target never
+    // combine to expose it.
     let mut visually_seen_indices = BTreeSet::new();
     let mut tremorsense_only_indices = BTreeSet::new();
     for (idx, c) in state.combatants.iter().enumerate() {
@@ -463,20 +475,25 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
             visually_seen_indices.insert(idx);
             continue;
         }
-        let in_visible_region = match mode {
-            ProjectionMode::Grid => c
-                .cell()
-                .is_some_and(|[x, y]| visible_cell_set.contains(&(x, y))),
-            ProjectionMode::Zones => visible_zone_set.contains(&c.zone),
-        };
         let seen = observers.iter().any(|&obs| {
-            in_visible_region && {
-                let view = can_see(state, obs, idx);
-                matches!(
-                    view.visibility,
-                    Visibility::Clear | Visibility::LightlyObscured
-                )
+            let in_obs_region = match mode {
+                ProjectionMode::Grid => c.cell().is_some_and(|[x, y]| {
+                    per_observer_cells
+                        .get(&obs)
+                        .is_some_and(|cells| cells.contains(&(x, y)))
+                }),
+                ProjectionMode::Zones => per_observer_zones
+                    .get(&obs)
+                    .is_some_and(|zones| zones.contains(&c.zone)),
+            };
+            if !in_obs_region {
+                return false;
             }
+            let view = can_see(state, obs, idx);
+            matches!(
+                view.visibility,
+                Visibility::Clear | Visibility::LightlyObscured
+            )
         });
         if seen {
             visually_seen_indices.insert(idx);
@@ -590,7 +607,6 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
     let zone_vis_ctx = ActiveZoneVisContext {
         visible_cells: &visible_cell_set,
         visible_zones: &visible_zone_set,
-        last_observed: input.last_observed,
         visual_name_by_lower: &visual_name_by_lower,
     };
 
@@ -1097,7 +1113,7 @@ fn compute_available_actions(
             if !econ_ok {
                 continue;
             }
-            if !has_ability_resources(c, &resolved.ability, entry) {
+            if !crate::engine::can_afford_ability(state, idx, &resolved, entry) {
                 continue;
             }
             actions.push(ProjectedAction {
@@ -1109,43 +1125,6 @@ fn compute_available_actions(
     }
 
     actions
-}
-
-fn has_ability_resources(
-    c: &CombatantState,
-    ability: &crate::content::schema::Ability,
-    entry: &crate::content::schema::AbilityEntry,
-) -> bool {
-    let cost = entry.cost().or(ability.cost.as_ref());
-    if let Some(cost) = cost {
-        let needed = if cost.variable {
-            cost.min_amount.unwrap_or(1) as i32
-        } else {
-            cost.amount as i32
-        };
-        let available = c
-            .resources
-            .get(&cost.resource)
-            .map_or(0, |pool| pool.current);
-        if available < needed {
-            return false;
-        }
-    }
-    if let Some(min_slot) = ability.slot_level {
-        if min_slot > 0 && cost.is_none() {
-            let has_slot = (min_slot..=9).any(|lvl| {
-                let key = format!("spell-slot-{lvl}");
-                c.resources.get(&key).is_some_and(|pool| pool.current > 0)
-            }) || c
-                .resources
-                .get("pact-slot")
-                .is_some_and(|pool| pool.current > 0);
-            if !has_slot {
-                return false;
-            }
-        }
-    }
-    true
 }
 
 fn resolve_display_name(
@@ -1186,7 +1165,6 @@ fn resolve_display_name(
 struct ActiveZoneVisContext<'a> {
     visible_cells: &'a BTreeSet<(i32, i32)>,
     visible_zones: &'a BTreeSet<String>,
-    last_observed: &'a PlayerObservationMemory,
     visual_name_by_lower: &'a BTreeMap<String, String>,
 }
 
@@ -1219,8 +1197,9 @@ fn visible_zones_at_position(
                 *length_ft,
             ),
         };
-        // Only expose origin when the fixed origin position is visible/known
-        // or the caster is visually seen; hide unseen/unexplored origins.
+        // Only expose origin when the fixed origin position is CURRENTLY visible
+        // or the caster is visually seen; static terrain memory (`ExploredUnseen`)
+        // must never reveal newly created dynamic effect origins.
         let origin = match &zone.origin {
             ZoneOrigin::Caster { name } => ctx
                 .visual_name_by_lower
@@ -1228,18 +1207,14 @@ fn visible_zones_at_position(
                 .cloned(),
             ZoneOrigin::Fixed { position, .. } => match position {
                 Position::Cell { x, y } => {
-                    if ctx.visible_cells.contains(&(*x, *y))
-                        || ctx.last_observed.cells.contains_key(&(*x, *y))
-                    {
+                    if ctx.visible_cells.contains(&(*x, *y)) {
                         Some(format!("({x},{y})"))
                     } else {
                         None
                     }
                 }
                 Position::Zone { zone: origin_zone } => {
-                    if ctx.visible_zones.contains(origin_zone)
-                        || ctx.last_observed.zones.contains_key(origin_zone)
-                    {
+                    if ctx.visible_zones.contains(origin_zone) {
                         Some(origin_zone.clone())
                     } else {
                         None
@@ -1687,18 +1662,27 @@ fn project_events(
                 let Some(target) = target_label.as_deref() else {
                     continue;
                 };
+                let target_controlled = target_lower
+                    .as_deref()
+                    .is_some_and(|t| controlled_lower.contains(t));
                 match ev.amount {
-                    Some(amount) if amount > 0 => match ev.temp_hp_absorbed {
-                        Some(abs) if abs > 0 && abs >= amount => {
-                            format!("{target} takes {amount} damage (absorbed by temporary HP)")
+                    Some(amount) if amount > 0 => {
+                        if target_controlled {
+                            match ev.temp_hp_absorbed {
+                                Some(abs) if abs > 0 && abs >= amount => {
+                                    format!(
+                                        "{target} takes {amount} damage (absorbed by temporary HP)"
+                                    )
+                                }
+                                Some(abs) if abs > 0 => {
+                                    format!("{target} takes {amount} damage ({abs} absorbed by temporary HP)")
+                                }
+                                _ => format!("{target} takes {amount} damage"),
+                            }
+                        } else {
+                            format!("{target} takes {amount} damage")
                         }
-                        Some(abs) if abs > 0 => {
-                            format!(
-                                "{target} takes {amount} damage ({abs} absorbed by temporary HP)"
-                            )
-                        }
-                        _ => format!("{target} takes {amount} damage"),
-                    },
+                    }
                     Some(amount) if amount < 0 => {
                         format!("{target} regains {} HP", -amount)
                     }
