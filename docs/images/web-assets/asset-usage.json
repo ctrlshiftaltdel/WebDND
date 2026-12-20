@@ -1,0 +1,1682 @@
+{
+  "version": 1,
+  "policy": "Each of the 334 archive paths in manifest.json has exactly one role: master, reference, runtime, or retired.",
+  "summary": {
+    "master": 54,
+    "reference": 30,
+    "retired": 67,
+    "runtime": 183
+  },
+  "entries": [
+    {
+      "path": "style/adventurer-alpha.png",
+      "role": "master",
+      "reason": "High-resolution visual baseline source master"
+    },
+    {
+      "path": "style/concept-board.png",
+      "role": "reference",
+      "reason": "Visual style concept board reference"
+    },
+    {
+      "path": "style/observatory-gate.png",
+      "role": "master",
+      "reason": "High-resolution visual baseline source master"
+    },
+    {
+      "path": "encounter-p1-p3/campaign/campaign-cover.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/campaign/dome-construct.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/campaign/field-notice.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/campaign/item-sample.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/campaign/keeper-npc.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/campaign/upper-dome.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/campaign/watchkeepers-room.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/encounter/enemy-mage-avatar.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/encounter/magic-missile-icon.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/encounter/player-avatar.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/encounter/shield-icon.png",
+      "role": "master",
+      "reason": "High-resolution encounter/campaign source master"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/ability.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/advantage.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/ammunition.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/armor.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/concentration.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/critical.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/d10.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/d100.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/d12.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/d20.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/d4.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/d6.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/d8.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/damage.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/disabled.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/disadvantage.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/dying.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/exhausted.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/gem.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/gold.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/heal.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/hit.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/invisible.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/key.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/materials.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/miss.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/poisoned.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/potion.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/prone.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/ranged.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/restrained.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/scroll.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/shield.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/slots.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/supplies.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/tools.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/unknown.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/rules/weapon.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/back.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/bag.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/character.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/check.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/chevron.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/close.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/filter.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/info.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/loading.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/lock.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/log.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/map.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/minus.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/offline.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/plus.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/quest.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/reaction.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/refresh.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/save.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/scene.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/search.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/send.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/settings.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "encounter-p1-p3/icons/ui/spells.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "tactical-p5/overlays/blocked.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/cover.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/destination.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/grid.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/height.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/lighting.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/path.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/reach.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/spell-area.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/overlays/target.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/props/door-closed.png",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/props/stone-pillar.png",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/props/supply-crate.png",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/terrain/observatory-tactical-base.png",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/terrain/slate-tile.png",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/terrain/timber-tile.png",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/tokens/ally.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/tokens/enemy.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/tokens/player.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "tactical-p5/tokens/unknown.svg",
+      "role": "retired",
+      "reason": "2D tactical base map/prop/overlay/embedded-raster token replaced by procedural 3D stage"
+    },
+    {
+      "path": "class/marks/barbarian.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/bard.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/cleric.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/druid.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/fighter.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/monk.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/paladin.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/portrait-fallback.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/ranger.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/rogue.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/sorcerer.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/warlock.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/marks/wizard.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "class/mobile-preview.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "class/portraits/fighter.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "class/portraits/wizard.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/backgrounds/criminal.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/backgrounds/sage.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/backgrounds/soldier.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/marks/acolyte.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/awareness.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/control.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/epic.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/growth.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/magic.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/martial.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/portrait-fallback.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/skill.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/marks/style.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "origins/mobile-preview.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "origins/species/dragonborn.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/species/dwarf.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/species/elf.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/species/gnome.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/species/orc.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "origins/species/tiefling.png",
+      "role": "master",
+      "reason": "High-resolution character creation source master"
+    },
+    {
+      "path": "low-level/assets/cistern-skeleton.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "low-level/assets/cistern.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "low-level/assets/hooded-lantern.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "low-level/assets/inn-room.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "low-level/assets/innkeeper.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "low-level/assets/route-note.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "low-level/mobile-preview.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "creatures/art/air-elemental.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "creatures/art/animal-brown-bear.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "creatures/art/cistern-tactical-base.png",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical base map replaced by procedural 3D stage"
+    },
+    {
+      "path": "creatures/art/humanoid-guard.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "creatures/art/young-bronze-dragon.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "creatures/mobile-preview.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "creatures/silhouettes/beast.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creatures/silhouettes/construct.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creatures/silhouettes/dragon.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creatures/silhouettes/elemental.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creatures/silhouettes/humanoid.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creatures/silhouettes/undead.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creatures/silhouettes/unknown.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creatures/tokens/beast.svg",
+      "role": "retired",
+      "reason": "Embedded-raster multi-MB SVG token replaced by HD-2D standee & optimized portrait"
+    },
+    {
+      "path": "creatures/tokens/construct.svg",
+      "role": "retired",
+      "reason": "Embedded-raster multi-MB SVG token replaced by HD-2D standee & optimized portrait"
+    },
+    {
+      "path": "creatures/tokens/dragon.svg",
+      "role": "retired",
+      "reason": "Embedded-raster multi-MB SVG token replaced by HD-2D standee & optimized portrait"
+    },
+    {
+      "path": "creatures/tokens/elemental.svg",
+      "role": "retired",
+      "reason": "Embedded-raster multi-MB SVG token replaced by HD-2D standee & optimized portrait"
+    },
+    {
+      "path": "creatures/tokens/humanoid.svg",
+      "role": "retired",
+      "reason": "Embedded-raster multi-MB SVG token replaced by HD-2D standee & optimized portrait"
+    },
+    {
+      "path": "creatures/tokens/undead.svg",
+      "role": "retired",
+      "reason": "Embedded-raster multi-MB SVG token replaced by HD-2D standee & optimized portrait"
+    },
+    {
+      "path": "creatures/tokens/unknown.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/art/item-leather-armor.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "items-spells/art/item-longsword.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "items-spells/art/item-potion-of-healing.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "items-spells/art/spell-bless.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "items-spells/art/spell-cure-wounds.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "items-spells/art/spell-light.png",
+      "role": "master",
+      "reason": "High-resolution illustration/icon source master"
+    },
+    {
+      "path": "items-spells/icons/abjuration.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/conjuration.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/divination.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/enchantment.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/evocation.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/illusion.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/necromancy.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/item-lantern-hooded-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/item-lantern-hooded-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/item-leather-armor-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/item-leather-armor-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/item-longsword-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/item-longsword-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/item-potion-of-healing-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/item-potion-of-healing-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-bless-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-bless-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-cure-wounds-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-cure-wounds-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-light-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-light-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-magic-missile-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-magic-missile-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-shield-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/png/spell-shield-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/poison.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/ring.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/staff.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/transmutation.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/wand.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/icons/wondrous.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "items-spells/mobile-preview.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "brand/brand/brand-mark-light.svg",
+      "role": "runtime",
+      "reason": "Brand mark or favicon for web runtime"
+    },
+    {
+      "path": "brand/brand/brand-mark.svg",
+      "role": "runtime",
+      "reason": "Brand mark or favicon for web runtime"
+    },
+    {
+      "path": "brand/brand/favicon-16.png",
+      "role": "runtime",
+      "reason": "Brand mark or favicon for web runtime"
+    },
+    {
+      "path": "brand/brand/favicon-32.png",
+      "role": "runtime",
+      "reason": "Brand mark or favicon for web runtime"
+    },
+    {
+      "path": "brand/brand/favicon-48.png",
+      "role": "runtime",
+      "reason": "Brand mark or favicon for web runtime"
+    },
+    {
+      "path": "brand/brand/favicon.svg",
+      "role": "runtime",
+      "reason": "Brand mark or favicon for web runtime"
+    },
+    {
+      "path": "brand/brand/wordmark-dark.svg",
+      "role": "reference",
+      "reason": "Legacy TalkDND-branded share/wordmark layout reference"
+    },
+    {
+      "path": "brand/brand/wordmark-light.svg",
+      "role": "reference",
+      "reason": "Legacy TalkDND-branded share/wordmark layout reference"
+    },
+    {
+      "path": "brand/share/talkdnd-share-1200x630.png",
+      "role": "reference",
+      "reason": "Legacy TalkDND-branded share/wordmark layout reference"
+    },
+    {
+      "path": "exploration/masters/coastal-ferry.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "exploration/masters/forest-trail.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "exploration/masters/moorland-camp.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "exploration/mobile-crops.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "exploration/thumbnails/coastal-ferry.webp",
+      "role": "runtime",
+      "reason": "Optimized WebP exploration scene/thumbnail for lazy-loaded runtime"
+    },
+    {
+      "path": "exploration/thumbnails/forest-trail.webp",
+      "role": "runtime",
+      "reason": "Optimized WebP exploration scene/thumbnail for lazy-loaded runtime"
+    },
+    {
+      "path": "exploration/thumbnails/moorland-camp.webp",
+      "role": "runtime",
+      "reason": "Optimized WebP exploration scene/thumbnail for lazy-loaded runtime"
+    },
+    {
+      "path": "exploration/web/coastal-ferry.webp",
+      "role": "runtime",
+      "reason": "Optimized WebP exploration scene/thumbnail for lazy-loaded runtime"
+    },
+    {
+      "path": "exploration/web/forest-trail.webp",
+      "role": "runtime",
+      "reason": "Optimized WebP exploration scene/thumbnail for lazy-loaded runtime"
+    },
+    {
+      "path": "exploration/web/moorland-camp.webp",
+      "role": "runtime",
+      "reason": "Optimized WebP exploration scene/thumbnail for lazy-loaded runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/blinded.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/charmed.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/deafened.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/frightened.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/grappled.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/paralyzed.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/petrified.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/stunned.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/condition/unconscious.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/feedback/empty.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/feedback/error.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/feedback/read-only.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/feedback/result-unverified.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/hud/action.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/hud/armor-class.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/hud/bonus-action.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/hud/hit-points.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/hud/movement.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/hud/target-confirm.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/hud/temporary-hit-points.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/icons/hud/turn-current.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "character-hud/masters/campaign-fallback.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "character-hud/masters/goliath.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "character-hud/masters/halfling.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "character-hud/masters/scene-fallback.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "character-hud/portraits/goliath-128.png",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "character-hud/portraits/goliath-512.png",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "character-hud/portraits/halfling-128.png",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "character-hud/portraits/halfling-512.png",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "character-hud/review/320.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "character-hud/review/360.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "character-hud/review/390.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "character-hud/review/430.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "character-hud/web/campaign-fallback.webp",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "character-hud/web/observatory-banner.webp",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "character-hud/web/observatory-portrait.webp",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "character-hud/web/observatory-wide.webp",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "character-hud/web/scene-fallback.webp",
+      "role": "runtime",
+      "reason": "Optimized portrait or WebP banner/fallback for web runtime"
+    },
+    {
+      "path": "forest-crossroads/map/chunks/0-0.webp",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/map/chunks/0-1.webp",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/map/chunks/1-0.webp",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/map/chunks/1-1.webp",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/map/forest-crossroads.webp",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/masters/forest-crossroads.png",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/masters/moor-grass.png",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/masters/packed-earth.png",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/masters/shallow-water.png",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/masters/stone-stairs.png",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/props/stone-stairs.png",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/review/grid-preview.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "forest-crossroads/review/terrain-repeat.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "forest-crossroads/terrain/moor-grass.webp",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/terrain/packed-earth.webp",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "forest-crossroads/terrain/shallow-water.webp",
+      "role": "retired",
+      "reason": "Pre-painted 2D tactical map, chunks, terrain tiles & props replaced by procedural 3D stage"
+    },
+    {
+      "path": "regional-floor/map/forest-valley-region.webp",
+      "role": "runtime",
+      "reason": "Optimized WebP 2D regional/floor overview map for lazy-loaded runtime"
+    },
+    {
+      "path": "regional-floor/map/watchpost-lower-floor.webp",
+      "role": "runtime",
+      "reason": "Optimized WebP 2D regional/floor overview map for lazy-loaded runtime"
+    },
+    {
+      "path": "regional-floor/masters/forest-valley-region.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "regional-floor/masters/timber-footbridge.png",
+      "role": "retired",
+      "reason": "2D tactical map prop replaced by procedural 3D stage"
+    },
+    {
+      "path": "regional-floor/masters/watchpost-lower-floor.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "regional-floor/props/timber-footbridge.png",
+      "role": "retired",
+      "reason": "2D tactical map prop replaced by procedural 3D stage"
+    },
+    {
+      "path": "regional-floor/review/forest-valley-region-preview.webp",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "regional-floor/review/mobile-390.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "regional-floor/review/watchpost-lower-floor-preview.webp",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "creature-expansion/masters/fiend.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "creature-expansion/masters/monstrosity.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "creature-expansion/portraits/fiend.png",
+      "role": "runtime",
+      "reason": "Optimized creature portrait/token for lazy-loaded runtime"
+    },
+    {
+      "path": "creature-expansion/portraits/monstrosity.png",
+      "role": "runtime",
+      "reason": "Optimized creature portrait/token for lazy-loaded runtime"
+    },
+    {
+      "path": "creature-expansion/review/family-known.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "creature-expansion/review/identified.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "creature-expansion/review/unknown.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "creature-expansion/silhouettes/fiend.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creature-expansion/silhouettes/monstrosity.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creature-expansion/tokens/fiend-identified.png",
+      "role": "runtime",
+      "reason": "Optimized creature portrait/token for lazy-loaded runtime"
+    },
+    {
+      "path": "creature-expansion/tokens/fiend.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "creature-expansion/tokens/monstrosity-identified.png",
+      "role": "runtime",
+      "reason": "Optimized creature portrait/token for lazy-loaded runtime"
+    },
+    {
+      "path": "creature-expansion/tokens/monstrosity.svg",
+      "role": "runtime",
+      "reason": "Lightweight vector icon/silhouette for 2D UI runtime"
+    },
+    {
+      "path": "ferry-items-spells/details/ferry-tally.png",
+      "role": "runtime",
+      "reason": "Optimized 768px item detail illustration for lazy-loaded 2D panel"
+    },
+    {
+      "path": "ferry-items-spells/icons/detect-magic-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "ferry-items-spells/icons/detect-magic-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "ferry-items-spells/icons/ferry-tally-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "ferry-items-spells/icons/ferry-tally-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "ferry-items-spells/icons/healers-kit-256.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "ferry-items-spells/icons/healers-kit-64.png",
+      "role": "runtime",
+      "reason": "Optimized 64px/256px item/spell icon for 2D UI runtime"
+    },
+    {
+      "path": "ferry-items-spells/masters/detect-magic.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "ferry-items-spells/masters/ferry-tally.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "ferry-items-spells/masters/healers-kit.png",
+      "role": "master",
+      "reason": "High-resolution source master (derive runtime variants before loading)"
+    },
+    {
+      "path": "ferry-items-spells/review/fallback.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "ferry-items-spells/review/identified.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "ferry-items-spells/review/unidentified.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "terrain-door/masters/door-open.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/masters/path-fringe.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/masters/shore-fringe.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/props/door-closed-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/props/door-open-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/review/door-swap.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "terrain-door/review/forest-overlay.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "terrain-door/review/terrain-repeat.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "terrain-door/terrain/moor-grass-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/packed-earth-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/path-e-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/path-e-256.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/path-n-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/path-n-256.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/path-s-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/path-s-256.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/path-w-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/path-w-256.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shallow-water-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shore-e-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shore-e-256.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shore-n-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shore-n-256.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shore-s-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shore-s-256.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shore-w-128.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "terrain-door/terrain/shore-w-256.png",
+      "role": "retired",
+      "reason": "2D terrain transition tiles & 2D door sprites replaced by procedural 3D stage"
+    },
+    {
+      "path": "encounter-p1-p3/mobile-preview-390.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    },
+    {
+      "path": "tactical-p5/mobile-preview-390.png",
+      "role": "reference",
+      "reason": "Historical mobile/review preview screenshot"
+    }
+  ]
+}
