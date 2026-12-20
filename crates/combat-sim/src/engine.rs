@@ -376,6 +376,9 @@ pub use zones::{
     apply_escape_zone, apply_move_zone, plan_escape_zone, plan_move_zone, remove_zone,
     remove_zone_with_rng, zone_status, zone_status_line, EscapePlan, MovePlan, ZoneStatus,
 };
-/// Shared with `crate::ai`: the planner's tie-break counts harmful zones with
-/// the same membership rule as the engine (DEC-B2-19).
-pub(crate) use zones::{spell_blocked_by_barrier, teleport_blocked_cells, zone_threat_at};
+/// Shared with `crate::ai` and `crate::projection`: the planner and player
+/// projection classify active zones with the same membership rule as the
+/// engine (DEC-B2-19).
+pub(crate) use zones::{
+    position_in_zone_with_origin, spell_blocked_by_barrier, teleport_blocked_cells, zone_threat_at,
+};

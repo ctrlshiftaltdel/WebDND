@@ -946,7 +946,7 @@ fn resolve_zone_origin(
     }
 }
 
-pub(in crate::engine) fn position_in_zone_with_origin(
+pub(crate) fn position_in_zone_with_origin(
     state: &EncounterState,
     zone: &ActiveZone,
     pos: &Position,

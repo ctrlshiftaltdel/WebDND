@@ -57,6 +57,30 @@ impl ReactionWindow {
             self.who, self.reaction, self.id, self.id
         )
     }
+
+    pub(crate) fn context(&self) -> &str {
+        &self.context
+    }
+
+    pub(crate) fn rolls_used(&self) -> usize {
+        self.rolls_used
+    }
+
+    pub(crate) fn from_parts(
+        id: String,
+        who: String,
+        reaction: String,
+        context: String,
+        rolls_used: usize,
+    ) -> Self {
+        Self {
+            id,
+            who,
+            reaction,
+            context,
+            rolls_used,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +93,26 @@ pub(crate) struct AnsweredReaction {
 pub(crate) struct DieRoll {
     sides: u32,
     value: u32,
+}
+
+impl DieRoll {
+    pub(crate) fn new(sides: u32, value: u32) -> Self {
+        Self { sides, value }
+    }
+
+    pub(crate) fn sides(&self) -> u32 {
+        self.sides
+    }
+
+    pub(crate) fn value(&self) -> u32 {
+        self.value
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReplayError {
+    DiceDiverged,
+    WindowMismatch,
 }
 
 #[derive(Debug, Clone)]
@@ -129,17 +173,36 @@ impl ReactionReplay {
         }
     }
 
-    pub fn finish(self, mut dice: ReplayDice) -> Result<Option<(ReactionWindow, Vec<DieRoll>)>> {
-        if self.diverged || dice.diverged || self.next_answer != self.answers.len() {
-            bail!("pending reaction no longer matches the recorded combat event; state unchanged");
+    pub fn finish(self, dice: ReplayDice) -> Result<Option<(ReactionWindow, Vec<DieRoll>)>> {
+        match self.finish_full(dice) {
+            Ok((pending, _all_rolls)) => Ok(pending),
+            Err(_) => {
+                bail!(
+                    "pending reaction no longer matches the recorded combat event; state unchanged"
+                )
+            }
+        }
+    }
+
+    pub(crate) fn finish_full(
+        self,
+        mut dice: ReplayDice,
+    ) -> std::result::Result<(Option<(ReactionWindow, Vec<DieRoll>)>, Vec<DieRoll>), ReplayError>
+    {
+        if dice.diverged {
+            return Err(ReplayError::DiceDiverged);
+        }
+        if self.diverged || self.next_answer != self.answers.len() {
+            return Err(ReplayError::WindowMismatch);
         }
         if let Some(window) = self.waiting {
             // The engine can continue speculatively after asking. Preserve
             // only the rolls that occurred before the choice was offered.
             dice.rolls.truncate(window.rolls_used);
-            return Ok(Some((window, dice.rolls)));
+            let prefix = dice.rolls.clone();
+            return Ok((Some((window, prefix)), dice.rolls));
         }
-        Ok(None)
+        Ok((None, dice.rolls))
     }
 }
 
