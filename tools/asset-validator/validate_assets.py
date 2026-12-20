@@ -285,7 +285,7 @@ def validate_usage(
                 f"(conflicts with '{resolved_role_map[resolved][0]}')"
             )
             continue
-        if role not in ALLOWED_ROLES:
+        if not isinstance(role, str) or role not in ALLOWED_ROLES:
             result.errors.append(
                 f"usage: invalid role '{role}' for '{p}' (allowed: {sorted(ALLOWED_ROLES)})"
             )
@@ -460,7 +460,7 @@ def validate_first_scene(
             result.errors.append(f"first-scene: '{asset_id}' must have a non-empty 'purpose'")
 
         decl_fmt = item.get("format")
-        if "format" in item and decl_fmt not in ALLOWED_FORMATS:
+        if "format" in item and (not isinstance(decl_fmt, str) or decl_fmt not in ALLOWED_FORMATS):
             result.errors.append(
                 f"first-scene: '{asset_id}' invalid format '{decl_fmt}' "
                 f"(allowed: {sorted(ALLOWED_FORMATS)})"
@@ -471,14 +471,18 @@ def validate_first_scene(
             result.errors.append(f"first-scene: '{asset_id}' must have non-empty 'dimensions'")
 
         visibility = item.get("visibility")
-        if "visibility" in item and visibility not in ALLOWED_VISIBILITY:
+        if "visibility" in item and (
+            not isinstance(visibility, str) or visibility not in ALLOWED_VISIBILITY
+        ):
             result.errors.append(
                 f"first-scene: '{asset_id}' invalid visibility '{visibility}' "
                 f"(allowed: {sorted(ALLOWED_VISIBILITY)})"
             )
 
         load_timing = item.get("load_timing")
-        if "load_timing" in item and load_timing not in ALLOWED_LOAD_TIMING:
+        if "load_timing" in item and (
+            not isinstance(load_timing, str) or load_timing not in ALLOWED_LOAD_TIMING
+        ):
             result.errors.append(
                 f"first-scene: '{asset_id}' invalid load_timing '{load_timing}' "
                 f"(allowed: {sorted(ALLOWED_LOAD_TIMING)})"
@@ -599,18 +603,24 @@ def validate_first_scene(
                 result.errors.append(
                     f"first-scene: '{asset_id}' has dangling unidentified_fallback_id '{unid_fb}'"
                 )
-            elif by_id[unid_fb].get("visibility") != "always":
-                result.errors.append(
-                    f"first-scene: '{asset_id}' unidentified_fallback_id '{unid_fb}' "
-                    f"must have visibility 'always'"
-                )
+            else:
+                if by_id[unid_fb].get("visibility") != "always":
+                    result.errors.append(
+                        f"first-scene: '{asset_id}' unidentified_fallback_id '{unid_fb}' "
+                        f"must have visibility 'always'"
+                    )
+                if by_id[unid_fb].get("load_timing") == "on_identification":
+                    result.errors.append(
+                        f"first-scene: '{asset_id}' unidentified_fallback_id '{unid_fb}' "
+                        f"cannot have load_timing 'on_identification'"
+                    )
         elif unid_fb is not None:
             if not isinstance(unid_fb, str) or unid_fb not in by_id:
                 result.errors.append(
                     f"first-scene: '{asset_id}' has dangling unidentified_fallback_id '{unid_fb}'"
                 )
 
-    # Cycle detection (0=unvisited, 1=visiting, 2=visited)
+    # 1) Identified-state cycle detection along fallback_id (0=unvisited, 1=visiting, 2=visited)
     state: dict[str, int] = {}
     for start_id in by_id:
         if state.get(start_id, 0) != 0:
@@ -632,6 +642,62 @@ def validate_first_scene(
             curr = fb if isinstance(fb, str) else None
         for node in path_stack:
             state[node] = 2
+
+    # 2) Unidentified-state effective fallback chain: must terminate without cycles and
+    #    never depend on post-identification (after_identification / on_identification) assets.
+    for start_id, start_item in by_id.items():
+        if start_item.get("visibility") == "after_identification":
+            first_step = start_item.get("unidentified_fallback_id")
+            if not isinstance(first_step, str) or first_step not in by_id:
+                continue
+            chain: list[str] = [start_id]
+            curr = first_step
+            while curr is not None and curr in by_id:
+                if curr in chain:
+                    cycle_start = chain.index(curr)
+                    cycle = " -> ".join(chain[cycle_start:] + [curr])
+                    result.errors.append(
+                        f"first-scene: cyclic unidentified fallback detected: {cycle}"
+                    )
+                    break
+                node_item = by_id[curr]
+                node_vis = node_item.get("visibility")
+                node_timing = node_item.get("load_timing")
+                if node_vis != "always":
+                    result.errors.append(
+                        f"first-scene: '{start_id}' unidentified fallback chain depends on "
+                        f"non-always asset '{curr}' (visibility='{node_vis}')"
+                    )
+                if node_timing == "on_identification":
+                    result.errors.append(
+                        f"first-scene: '{start_id}' unidentified fallback chain depends on "
+                        f"post-identification asset '{curr}' (load_timing='on_identification')"
+                    )
+                chain.append(curr)
+                if node_vis == "after_identification":
+                    nxt = node_item.get("unidentified_fallback_id")
+                else:
+                    nxt = node_item.get("fallback_id")
+                curr = nxt if isinstance(nxt, str) else None
+        elif start_item.get("visibility") == "always":
+            chain = [start_id]
+            fb = start_item.get("fallback_id")
+            curr = fb if isinstance(fb, str) else None
+            while curr is not None and curr in by_id:
+                if curr in chain:
+                    break
+                node_item = by_id[curr]
+                if node_item.get("visibility") != "always" or (
+                    node_item.get("load_timing") == "on_identification"
+                ):
+                    result.errors.append(
+                        f"first-scene: '{start_id}' public fallback chain depends on "
+                        f"post-identification asset '{curr}'"
+                    )
+                    break
+                chain.append(curr)
+                fb = node_item.get("fallback_id")
+                curr = fb if isinstance(fb, str) else None
 
     result.first_scene_count = len(by_id)
     result.first_scene_total_bytes = total_bytes

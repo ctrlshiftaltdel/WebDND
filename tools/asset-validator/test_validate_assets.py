@@ -403,6 +403,44 @@ class TestAssetValidator(unittest.TestCase):
         proc2 = self._run_cli()
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
 
+    def test_unidentified_fallback_cycle_fails(self) -> None:
+        # Unidentified chain: avatar.hero (after_identification) -> icon.fallback -> avatar.hero
+        self.first_scene["assets"][1]["visibility"] = "after_identification"
+        self.first_scene["assets"][1]["load_timing"] = "on_identification"
+        self.first_scene["assets"][1]["unidentified_fallback_id"] = "icon.fallback"
+        self.first_scene["assets"][2]["fallback_id"] = "avatar.hero"
+        self._flush()
+        proc = self._run_cli()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("avatar.hero", proc.stdout)
+        self.assertIn("icon.fallback", proc.stdout)
+        self.assertIn("cyclic unidentified fallback detected", proc.stdout)
+
+    def test_unidentified_fallback_on_identification_timing_fails(self) -> None:
+        # Placeholder keeps visibility='always' but delays load_timing to 'on_identification'
+        self.first_scene["assets"][1]["visibility"] = "after_identification"
+        self.first_scene["assets"][1]["load_timing"] = "on_identification"
+        self.first_scene["assets"][1]["unidentified_fallback_id"] = "icon.fallback"
+        self.first_scene["assets"][2]["visibility"] = "always"
+        self.first_scene["assets"][2]["load_timing"] = "on_identification"
+        self._flush()
+        proc = self._run_cli()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("avatar.hero", proc.stdout)
+        self.assertIn("icon.fallback", proc.stdout)
+        self.assertIn("on_identification", proc.stdout)
+
+    def test_non_string_enum_returns_json_error(self) -> None:
+        self.first_scene["assets"][0]["load_timing"] = ["eager"]
+        self._flush()
+        proc = self._run_cli("--json")
+        self.assertNotEqual(proc.returncode, 0)
+        data = json.loads(proc.stdout)
+        self.assertFalse(data["ok"])
+        joined = "\n".join(data["errors"])
+        self.assertIn("icon.a", joined)
+        self.assertIn("load_timing", joined)
+
     def test_real_archive_passes(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(VALIDATOR), "--json"],
