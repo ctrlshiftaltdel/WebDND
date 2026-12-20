@@ -197,6 +197,16 @@ pub(super) fn check_massive_damage(
     if hp_damage < threshold {
         return;
     }
+    let name = state.combatants[target].name.clone();
+    let Some(table) = rule.table.as_deref().filter(|entries| !entries.is_empty()) else {
+        if log.enabled() {
+            log.log(format_args!(
+                "[MASSIVE DAMAGE] {name} took {hp_damage}/{max_hp} HP (>= {threshold}), but no massive_damage.table is configured in rules.optional_rules (skipping save and shock effect)"
+            ));
+        }
+        return;
+    };
+
     let ability = rule.effective_save_ability();
     let dc = rule.effective_save_dc();
     let bonus = state.combatants[target].save_bonus(ability);
@@ -211,7 +221,6 @@ pub(super) fn check_massive_damage(
         rng,
     );
     let passed = roll.total >= dc;
-    let name = state.combatants[target].name.clone();
     if log.enabled() {
         log.log(format_args!(
             "[MASSIVE DAMAGE] {name} took {hp_damage}/{max_hp} HP (>= {threshold}): {} save {} vs DC {dc} — {}",
@@ -223,15 +232,6 @@ pub(super) fn check_massive_damage(
     if passed {
         return;
     }
-
-    let Some(table) = rule.table.as_deref().filter(|entries| !entries.is_empty()) else {
-        if log.enabled() {
-            log.log(format_args!(
-                "[MASSIVE DAMAGE] {name} failed save, but no massive_damage.table is configured in rules.optional_rules (skipping shock effect)"
-            ));
-        }
-        return;
-    };
 
     let shock_roll = rng.roll_die(10);
     let Some(entry) = table
@@ -305,7 +305,7 @@ fn apply_shock_condition(
         until: Some(DurationUntil::EndOfTargetNextTurn),
         ends_on: Vec::new(),
     };
-    let _ = apply_condition_internal(
+    if let Err(err) = apply_condition_internal(
         state,
         target,
         condition_id,
@@ -320,7 +320,13 @@ fn apply_shock_condition(
         false,
         rng,
         log,
-    );
+    ) {
+        if log.enabled() {
+            log.log(format_args!(
+                "[MASSIVE DAMAGE] could not apply shock condition `{condition_id}`: {err}"
+            ));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -424,9 +430,9 @@ pub(super) fn check_morale_triggers(
         && before_hp > bloodied_threshold
         && after_hp <= bloodied_threshold
         && !state.morale.bloodied_checked.contains(&target_name)
+        && evaluate_morale_for(state, target, "first_bloodied", &rule, rng, log)
     {
         state.morale.bloodied_checked.insert(target_name.clone());
-        evaluate_morale_for(state, target, "first_bloodied", &rule, rng, log);
     }
 
     // 2. leader_down & 3. half_side_down (when an NPC drops to 0 HP / dies)
@@ -438,7 +444,6 @@ pub(super) fn check_morale_triggers(
     if is_morale_leader(&state.combatants[target], &rule)
         && !state.morale.leader_down_checked.contains(&target_name)
     {
-        state.morale.leader_down_checked.insert(target_name.clone());
         let allies: Vec<usize> = state
             .combatants
             .iter()
@@ -446,15 +451,21 @@ pub(super) fn check_morale_triggers(
             .filter(|(idx, c)| *idx != target && c.side.as_str() == target_side && c.is_active())
             .map(|(idx, _)| idx)
             .collect();
+        let mut any_evaluated = allies.is_empty();
         for ally in allies {
-            evaluate_morale_for(
+            if evaluate_morale_for(
                 state,
                 ally,
                 &format!("leader_down ({target_name})"),
                 &rule,
                 rng,
                 log,
-            );
+            ) {
+                any_evaluated = true;
+            }
+        }
+        if any_evaluated {
+            state.morale.leader_down_checked.insert(target_name.clone());
         }
     }
 
@@ -470,7 +481,6 @@ pub(super) fn check_morale_triggers(
             }
         }
         if total >= 2 && down * 2 >= total {
-            state.morale.half_down_checked.insert(target_side.clone());
             let remaining: Vec<usize> = state
                 .combatants
                 .iter()
@@ -478,13 +488,22 @@ pub(super) fn check_morale_triggers(
                 .filter(|(_, c)| c.side.as_str() == target_side && c.is_active())
                 .map(|(idx, _)| idx)
                 .collect();
+            let mut any_evaluated = remaining.is_empty();
             for member in remaining {
-                evaluate_morale_for(state, member, "half_side_down", &rule, rng, log);
+                if evaluate_morale_for(state, member, "half_side_down", &rule, rng, log) {
+                    any_evaluated = true;
+                }
+            }
+            if any_evaluated {
+                state.morale.half_down_checked.insert(target_side.clone());
             }
         }
     }
 }
 
+/// Returns `true` when morale was handled (including boss advisory, immune/already-broken,
+/// or a completed save), and `false` when skipped because the configured broken condition
+/// does not exist in the loaded content library (so callers do not consume trigger state).
 fn evaluate_morale_for(
     state: &mut EncounterState,
     index: usize,
@@ -492,13 +511,13 @@ fn evaluate_morale_for(
     rule: &MoraleRule,
     rng: &mut dyn DiceRng,
     log: &mut dyn LogSink,
-) {
+) -> bool {
     let broken_id = rule.effective_broken_condition();
     if !state.combatants[index].is_active()
         || is_morale_immune(&state.combatants[index], rule)
         || state.combatants[index].has_condition(&state.content, broken_id)
     {
-        return;
+        return true;
     }
     let name = state.combatants[index].name.clone();
     // Hybrid Morale: Bosses (Option B) emit DM-advisory prompt only and are never forced to flee.
@@ -508,10 +527,21 @@ fn evaluate_morale_for(
                 "[MORALE] {name} (boss) triggered {reason}: DM decides whether to hold, bargain, or withdraw (not forced to flee)"
             ));
         }
-        return;
+        return true;
     }
 
-    // Regular NPCs / minions (Option A): roll WIS save, apply `morale-broken` on failure.
+    // Fail-safe: if the broken condition is absent from the loaded content library,
+    // skip before rolling dice or claiming morale broke.
+    if state.content.conditions.get(broken_id).is_none() {
+        if log.enabled() {
+            log.log(format_args!(
+                "[MORALE] {name} ({reason}): skipped — broken condition `{broken_id}` is not configured in the content library"
+            ));
+        }
+        return false;
+    }
+
+    // Regular NPCs / minions (Option A): roll WIS save, apply `broken_id` on failure.
     let ability = rule.effective_save_ability();
     let dc = rule.effective_save_dc();
     let bonus = state.combatants[index].save_bonus(ability);
@@ -533,14 +563,7 @@ fn evaluate_morale_for(
                 roll.text()
             ));
         }
-        return;
-    }
-    if log.enabled() {
-        log.log(format_args!(
-            "[MORALE] {name} ({reason}): {} save {} vs DC {dc} — FAIL; morale broken (seeks to flee or surrender)",
-            ability.as_str().to_ascii_uppercase(),
-            roll.text()
-        ));
+        return true;
     }
     let duration = Duration {
         rounds: None,
@@ -549,7 +572,7 @@ fn evaluate_morale_for(
         until: None,
         ends_on: Vec::new(),
     };
-    let _ = apply_condition_internal(
+    match apply_condition_internal(
         state,
         index,
         broken_id,
@@ -564,5 +587,26 @@ fn evaluate_morale_for(
         false,
         rng,
         log,
-    );
+    ) {
+        Ok(()) => {
+            if log.enabled() {
+                log.log(format_args!(
+                    "[MORALE] {name} ({reason}): {} save {} vs DC {dc} — FAIL; morale broken (seeks to flee or surrender)",
+                    ability.as_str().to_ascii_uppercase(),
+                    roll.text()
+                ));
+            }
+            true
+        }
+        Err(err) => {
+            if log.enabled() {
+                log.log(format_args!(
+                    "[MORALE] {name} ({reason}): {} save {} vs DC {dc} — FAIL, but applying `{broken_id}` failed ({err})",
+                    ability.as_str().to_ascii_uppercase(),
+                    roll.text()
+                ));
+            }
+            false
+        }
+    }
 }

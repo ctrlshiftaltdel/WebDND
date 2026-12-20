@@ -99,44 +99,32 @@ fn insert_creature(registry: &mut ContentRegistry, value: Value) {
     registry.creatures.insert(c.id.clone(), c, source());
 }
 
+/// Genuinely independent synthetic optional rules fixture (distinct 3-band
+/// intervals and synthetic condition id; does not mirror any published table).
 fn synthetic_optional_rules() -> OptionalRulesConfig {
     OptionalRulesConfig {
         massive_damage: Some(MassiveDamageRule {
             table: Some(vec![
                 MassiveDamageEntry {
                     min: 1,
-                    max: 1,
+                    max: 2,
                     effect: MassiveDamageEffect::DropToZero,
                     condition: None,
-                    note: "synthetic: drops to 0 HP".to_string(),
+                    note: "synthetic: collapse to 0 HP".to_string(),
                 },
                 MassiveDamageEntry {
-                    min: 2,
-                    max: 3,
-                    effect: MassiveDamageEffect::DropToZeroStable,
-                    condition: None,
-                    note: "synthetic: drops to 0 HP (stable)".to_string(),
+                    min: 3,
+                    max: 6,
+                    effect: MassiveDamageEffect::NoReactionsAndDisadvantage,
+                    condition: Some("shock-dazed".to_string()),
+                    note: "synthetic: dazed".to_string(),
                 },
                 MassiveDamageEntry {
-                    min: 4,
-                    max: 5,
+                    min: 7,
+                    max: 10,
                     effect: MassiveDamageEffect::StunnedUntilEndOfNextTurn,
                     condition: Some("stunned".to_string()),
                     note: "synthetic: stunned until end of next turn".to_string(),
-                },
-                MassiveDamageEntry {
-                    min: 6,
-                    max: 7,
-                    effect: MassiveDamageEffect::NoReactionsAndDisadvantage,
-                    condition: Some("system-shock-shaken".to_string()),
-                    note: "synthetic: shaken".to_string(),
-                },
-                MassiveDamageEntry {
-                    min: 8,
-                    max: 10,
-                    effect: MassiveDamageEffect::NoReactions,
-                    condition: Some("system-shock-reeling".to_string()),
-                    note: "synthetic: reeling".to_string(),
                 },
             ]),
             ..MassiveDamageRule::default()
@@ -160,20 +148,19 @@ fn base_registry(grid: bool) -> ContentRegistry {
         ..ContentRegistry::default()
     };
 
-    // Conditions used by flanking / massive damage / morale
+    // Synthetic conditions used by flanking / massive damage / morale tests
     for cond in [
         json!({"id": "incapacitated", "flags": ["incapacitated"]}),
         json!({"id": "stunned", "implies": ["incapacitated"], "flags": ["incapacitated", "no_reactions"]}),
         json!({"id": "morale-broken", "notes": "Morale broken; seeks to flee or surrender."}),
         json!({
-            "id": "system-shock-shaken",
+            "id": "shock-dazed",
             "flags": ["no_reactions"],
             "modifiers": [
                 {"applies": "attack_roll", "effect": "disadvantage"},
                 {"applies": "check", "effect": "disadvantage"}
             ]
         }),
-        json!({"id": "system-shock-reeling", "flags": ["no_reactions"]}),
     ] {
         insert_condition(&mut registry, cond);
     }
@@ -534,7 +521,7 @@ fn massive_damage_triggers_system_shock_and_respects_instant_death() {
         ..Default::default()
     };
 
-    // Case A: 10 damage on 20 HP Grunt (50% max HP, leaves 10 HP) -> CON save fails (roll 5 vs DC 15), d10=6 -> system-shock-shaken
+    // Case A: 10 damage on 20 HP Grunt (50% max HP, leaves 10 HP) -> CON save fails (roll 5 vs DC 15), d10=4 -> shock-dazed
     let mut state = build_state(base_registry(false), &["hero-a"], &[], opts);
     let mut log = Vec::new();
     engine::damage(
@@ -543,15 +530,15 @@ fn massive_damage_triggers_system_shock_and_respects_instant_death() {
         "10",
         Some("slashing"),
         false,
-        &mut ScriptedRng::new(&[5, 6]),
+        &mut ScriptedRng::new(&[5, 4]),
         &mut log,
     )
     .expect("damage succeeds");
     let g = state.find_index("Grunt").unwrap();
     assert_eq!(state.combatants[g].hp, 10);
     assert!(
-        state.combatants[g].has_condition(&state.content, "system-shock-shaken"),
-        "expected system-shock-shaken: {log:?}"
+        state.combatants[g].has_condition(&state.content, "shock-dazed"),
+        "expected shock-dazed: {log:?}"
     );
     assert!(log.iter().any(|l| l.contains("[MASSIVE DAMAGE]")));
 
@@ -1096,7 +1083,8 @@ fn default_srd_libraries_omit_non_srd_optional_rules_and_unconfigured_paths_fail
         50
     );
 
-    // Massive Damage without configured table logs an unconfigured note and leaves HP/conditions intact.
+    // Massive Damage without configured table skips BEFORE rolling any dice,
+    // preserves normal damage, logs an explicit note, and does not perturb subsequent rolls.
     let mut unconfigured_md = base_registry(false);
     unconfigured_md.rules.optional_rules = None;
     let mut md_state = build_state(
@@ -1109,16 +1097,17 @@ fn default_srd_libraries_omit_non_srd_optional_rules_and_unconfigured_paths_fail
         },
     );
     let mut log = Vec::new();
+    // Empty RNG proves zero dice are consumed when massive_damage.table is absent.
     engine::damage(
         &mut md_state,
         "Grunt",
         "10",
         Some("slashing"),
         false,
-        &mut ScriptedRng::new(&[5]),
+        &mut ScriptedRng::new(&[]),
         &mut log,
     )
-    .expect("damage succeeds");
+    .expect("damage succeeds without rolling");
     let g = md_state.find_index("Grunt").unwrap();
     assert_eq!(md_state.combatants[g].hp, 10);
     assert!(md_state.combatants[g].conditions.is_empty());
@@ -1127,4 +1116,115 @@ fn default_srd_libraries_omit_non_srd_optional_rules_and_unconfigured_paths_fail
             && l.contains("no massive_damage.table is configured")),
         "expected unconfigured massive_damage note, got: {log:?}"
     );
+
+    // Compare subsequent Morale check with massive_damage off vs on (unconfigured table):
+    // both must consume the exact same first d20 (roll 3 -> morale broken).
+    for md_flag in [false, true] {
+        let mut reg = base_registry(false);
+        reg.rules.optional_rules = None; // massive_damage.table absent, morale-broken condition present
+        let mut st = build_state(
+            reg,
+            &["hero-a"],
+            &[],
+            EncounterOptions {
+                massive_damage: md_flag,
+                morale: true,
+                ..Default::default()
+            },
+        );
+        let mut run_log = Vec::new();
+        // Only a single d20 (3) is provided; if massive_damage consumed a die, morale would panic.
+        engine::damage(
+            &mut st,
+            "Grunt",
+            "10",
+            Some("slashing"),
+            false,
+            &mut ScriptedRng::new(&[3]),
+            &mut run_log,
+        )
+        .expect("damage + morale succeeds with single die");
+        let gi = st.find_index("Grunt").unwrap();
+        assert!(
+            engine::is_morale_broken(&st, gi),
+            "md_flag={md_flag}: expected morale check to consume the exact first die (3): {run_log:?}"
+        );
+    }
+
+    // Default SRD 2014 & 2024 libraries omit `morale-broken`: enabling `--morale`
+    // must skip before rolling or consuming bloodied_checked, and must NOT claim morale broke.
+    for (ruleset, dmg) in [("2014", "42"), ("2024", "47")] {
+        let sources = ContentSources {
+            libraries: vec![lib.clone()],
+            ..ContentSources::default()
+        };
+        let mut reg = sources
+            .load_with_ruleset(Some(ruleset))
+            .unwrap_or_else(|e| panic!("load {ruleset} rules library: {e:#}"));
+        let scene: Scene = from_value(json!({
+            "id": "srd-morale-arena",
+            "name": "Arena",
+            "mode": "zones",
+            "light": "bright",
+            "zones": [{"id": "engaged"}],
+            "edges": []
+        }));
+        reg.scenes.insert(scene.id.clone(), scene, source());
+        let enc: Encounter = from_value(json!({
+            "id": "srd-morale-enc",
+            "name": "SRD Morale Enc",
+            "scene": "srd-morale-arena",
+            "party_zone": "engaged",
+            "members": [{"creature": "troll", "zone": "engaged"}]
+        }));
+        reg.encounters.insert(enc.id.clone(), enc, source());
+        let mut st = EncounterState::from_encounter(
+            reg,
+            &NewEncounter {
+                encounter: "srd-morale-enc".to_string(),
+                party: vec!["guard".to_string()],
+                party_zone: None,
+                adds: Vec::new(),
+                in_lair: false,
+            },
+        )
+        .expect("build SRD encounter");
+        st.encounter_options = EncounterOptions {
+            morale: true,
+            massive_damage: true,
+            ..Default::default()
+        };
+        let mut srd_log = Vec::new();
+        // Empty RNG proves neither unconfigured massive_damage nor unconfigured morale consumes dice.
+        engine::damage(
+            &mut st,
+            "Troll",
+            dmg,
+            Some("slashing"),
+            false,
+            &mut ScriptedRng::new(&[]),
+            &mut srd_log,
+        )
+        .expect("SRD damage succeeds without rolling");
+        let troll = st.find_index("Troll").unwrap();
+        assert!(st.combatants[troll].hp < st.combatants[troll].max_hp);
+        assert!(
+            st.combatants[troll].conditions.is_empty(),
+            "{ruleset}: Troll should have no conditions: {srd_log:?}"
+        );
+        assert!(
+            !st.morale.bloodied_checked.contains("Troll"),
+            "{ruleset}: skipped morale must not consume bloodied_checked"
+        );
+        assert!(
+            !srd_log.iter().any(|l| l.contains("FAIL; morale broken")),
+            "{ruleset}: must not falsely announce morale broken: {srd_log:?}"
+        );
+        assert!(
+            srd_log.iter().any(|l| l.contains("[MORALE]")
+                && l.contains("skipped")
+                && l.contains("not configured")),
+            "{ruleset}: expected explicit morale skip note: {srd_log:?}"
+        );
+    }
 }

@@ -790,11 +790,43 @@ fn cli_budget_text_json_combined_readonly_and_errors_with_synthetic_overlay() {
     );
     assert!(text_2014.contains("Raw XP: 5900 XP"), "{text_2014}");
     assert!(
-        text_2014.contains("Multiplier: x1.2 (base x1.2, 3 monster(s))"),
+        text_2014.contains("Multiplier: x1.25 (base x1.25, 3 monster(s))"),
         "{text_2014}"
     );
     assert!(text_2014.contains("Adjusted XP: 7375 XP"), "{text_2014}");
     assert!(text_2014.contains("Difficulty: Hard"), "{text_2014}");
+
+    // Cross-check the same 2014 command in JSON mode so text and JSON agree on x1.25.
+    let out_2014_json = run_cli(
+        &[
+            "--rules",
+            "2014",
+            "--lib",
+            &lib_str,
+            "--lib",
+            &ov14_str,
+            "budget",
+            "--party",
+            "5,5,5,5",
+            "--monsters",
+            "troll:2,mage:1",
+            "--json",
+        ],
+        None,
+    );
+    assert!(
+        out_2014_json.status.success(),
+        "2014 json budget failed: {}",
+        String::from_utf8_lossy(&out_2014_json.stderr)
+    );
+    let parsed_2014: BudgetReport =
+        serde_json::from_slice(&out_2014_json.stdout).expect("valid 2014 budget json");
+    let mult_2014 = parsed_2014.multiplier.expect("2014 multiplier");
+    assert_eq!(mult_2014.base, 1.25);
+    assert_eq!(mult_2014.effective, 1.25);
+    assert_eq!(parsed_2014.raw_xp, 5900);
+    assert_eq!(parsed_2014.adjusted_xp, 7375);
+    assert_eq!(parsed_2014.difficulty, "Hard");
 
     // 2. Budgets JSON output with --cr standalone
     let out_2024_json = run_cli(

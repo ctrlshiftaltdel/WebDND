@@ -507,6 +507,16 @@ fn classify_difficulty(
     }
 }
 
+fn format_multiplier(value: f64) -> String {
+    let formatted = format!("{value:.4}");
+    let trimmed = formatted.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Render a human-readable report suitable for terminal output.
 pub fn format_budget_report(report: &BudgetReport) -> String {
     let mut lines = Vec::new();
@@ -557,42 +567,41 @@ pub fn format_budget_report(report: &BudgetReport) -> String {
 
     match &report.multiplier {
         Some(mult) => {
+            let base_str = format_multiplier(mult.base);
+            let eff_str = format_multiplier(mult.effective);
             lines.push(format!("Raw XP: {} XP", report.raw_xp));
             let shift_note = match mult.party_size_shift {
                 PartySizeShift::None => {
-                    format!(
-                        "base x{:.1}, {} monster(s)",
-                        mult.base, report.total_monsters
-                    )
+                    format!("base x{base_str}, {} monster(s)", report.total_monsters)
                 }
                 PartySizeShift::SmallPartyUp => {
                     if mult.capped {
                         format!(
-                            "base x{:.1}, small party of {} capped at x{:.1}",
-                            mult.base, report.party_size, mult.effective
+                            "base x{base_str}, small party of {} capped at x{eff_str}",
+                            report.party_size
                         )
                     } else {
                         format!(
-                            "base x{:.1}, shifted up for small party of {}",
-                            mult.base, report.party_size
+                            "base x{base_str}, shifted up for small party of {}",
+                            report.party_size
                         )
                     }
                 }
                 PartySizeShift::LargePartyDown => {
                     if mult.capped {
                         format!(
-                            "base x{:.1}, large party of {} floored at x{:.1}",
-                            mult.base, report.party_size, mult.effective
+                            "base x{base_str}, large party of {} floored at x{eff_str}",
+                            report.party_size
                         )
                     } else {
                         format!(
-                            "base x{:.1}, shifted down for large party of {}",
-                            mult.base, report.party_size
+                            "base x{base_str}, shifted down for large party of {}",
+                            report.party_size
                         )
                     }
                 }
             };
-            lines.push(format!("Multiplier: x{:.1} ({shift_note})", mult.effective));
+            lines.push(format!("Multiplier: x{eff_str} ({shift_note})"));
             lines.push(format!("Adjusted XP: {} XP", report.adjusted_xp));
             lines.push(format!("Difficulty: {}", report.difficulty));
         }
