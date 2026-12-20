@@ -6,12 +6,16 @@
 //!
 //! - Input: immutable `&EncounterState`, optional `&PendingContinuationState`,
 //!   typed [`MemoryCommand`] (no paths, no CLI `--force` flag, no DM override
-//!   flags, no player dice), and trusted server-side [`ExecutionContext`].
+//!   flags, no client-supplied advantage/disadvantage, no player dice), and
+//!   trusted server-side [`ExecutionContext`].
 //! - Output: [`ExecutionOutcome`] distinguishing [`ExecutionOutcome::Pending`],
 //!   [`ExecutionOutcome::Settled`], and [`ExecutionOutcome::Rejected`].
 //!
 //! Execution always runs on a cloned trial copy, so the caller's input
 //! `EncounterState` is never mutated even on `Pending` or `Rejected`.
+//! Live random runs generate a server-private RNG seed at command start and
+//! persist it inside [`PendingContinuationState`] so every frozen die roll is
+//! verified deterministically on resume.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,21 +34,30 @@ use crate::state::EncounterState;
 /// Schema version for serialized [`PendingContinuationState`] payloads.
 pub const CONTINUATION_SCHEMA_VERSION: u32 = 1;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Trusted server-side execution context (never constructed from client input).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExecutionContext {
     seed: Option<u64>,
     nonce: Option<u64>,
     confirm_manual: Option<bool>,
+    advantage: bool,
+    disadvantage: bool,
 }
 
 impl ExecutionContext {
-    /// Non-deterministic server entropy for live play.
+    /// Non-deterministic server entropy for live play (generates a fresh
+    /// server-private seed per new action so reaction replays remain verifiable).
     pub fn random() -> Self {
         Self {
             seed: None,
             nonce: None,
             confirm_manual: None,
+            advantage: false,
+            disadvantage: false,
         }
     }
 
@@ -54,6 +67,8 @@ impl ExecutionContext {
             seed: Some(seed),
             nonce: None,
             confirm_manual: None,
+            advantage: false,
+            disadvantage: false,
         }
     }
 
@@ -63,12 +78,26 @@ impl ExecutionContext {
             seed,
             nonce: Some(nonce),
             confirm_manual: None,
+            advantage: false,
+            disadvantage: false,
         }
     }
 
     /// Trusted server-side confirmation for manual-only spells.
     pub fn with_confirm_manual(mut self, confirm: Option<bool>) -> Self {
         self.confirm_manual = confirm;
+        self
+    }
+
+    /// Trusted server/DM ruling granting situational advantage.
+    pub fn with_advantage(mut self, advantage: bool) -> Self {
+        self.advantage = advantage;
+        self
+    }
+
+    /// Trusted server/DM ruling imposing situational disadvantage.
+    pub fn with_disadvantage(mut self, disadvantage: bool) -> Self {
+        self.disadvantage = disadvantage;
         self
     }
 
@@ -80,7 +109,8 @@ impl ExecutionContext {
 /// Typed player/combat command accepted by the in-memory boundary.
 ///
 /// Intentionally excludes file paths, CLI `--force` flags, DM override flags
-/// (such as disabling reactions or ignoring components), and RNG seeds.
+/// (such as disabling reactions, ignoring components, or granting arbitrary
+/// advantage/disadvantage), and RNG seeds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MemoryCommand {
@@ -108,10 +138,6 @@ pub struct MemoryAttackCommand {
     pub target: String,
     #[serde(default)]
     pub attack: Option<String>,
-    #[serde(default)]
-    pub adv: bool,
-    #[serde(default)]
-    pub dis: bool,
     #[serde(default)]
     pub multi: bool,
     #[serde(default)]
@@ -143,10 +169,6 @@ pub struct MemoryCastCommand {
     pub slot: Option<i32>,
     #[serde(default)]
     pub material: Option<String>,
-    #[serde(default)]
-    pub adv: bool,
-    #[serde(default)]
-    pub dis: bool,
     #[serde(default)]
     pub nonlethal: bool,
     #[serde(default)]
@@ -265,10 +287,17 @@ pub struct RecordedReactionAnswer {
 pub struct PendingContinuationState {
     pub schema_version: u32,
     pub command: MemoryCommand,
+    /// Server-private RNG seed captured when the command began. Must be `Some`
+    /// on resume; a missing seed is rejected rather than silently downgraded.
+    #[serde(default)]
     pub seed: Option<u64>,
     pub nonce: u64,
     #[serde(default)]
     pub confirm_manual: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub advantage: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disadvantage: bool,
     pub choices: Vec<RecordedReactionAnswer>,
     pub rolls: Vec<RecordedDieRoll>,
     pub window: InternalReactionWindow,
@@ -398,10 +427,6 @@ pub enum CombatEventKind {
     System,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// Structured combat event emitted on settlement (no CLI text parsing needed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CombatEvent {
@@ -412,6 +437,22 @@ pub struct CombatEvent {
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ability: Option<String>,
+    /// Positive for total damage dealt (including temporary HP absorbed),
+    /// negative for HP regained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i32>,
+    /// Portion of `amount` absorbed by temporary HP (when > 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_hp_absorbed: Option<i32>,
+    /// Condition ID for `Condition` events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// `Some(true)` when condition added, `Some(false)` when removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_added: Option<bool>,
+    /// `Some(true)` when reaction taken, `Some(false)` when declined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction_taken: Option<bool>,
     pub detail: String,
     pub is_public: bool,
     /// When true, only the controlling player of `actor` may observe this event
@@ -438,6 +479,14 @@ pub enum ExecutionOutcome {
     Rejected {
         reason: RejectionReason,
     },
+}
+
+/// Server-trusted ruling parameters propagated across reaction replays.
+#[derive(Debug, Clone, Copy)]
+struct ReplayRulings {
+    confirm_manual: Option<bool>,
+    advantage: bool,
+    disadvantage: bool,
 }
 
 /// Execute one combat command purely in memory with zero file I/O.
@@ -494,6 +543,12 @@ pub fn execute_command(
                     reason: RejectionReason::WrongActor,
                 };
             }
+            // Refuse to silently downgrade when the server-private seed is missing.
+            let Some(seed) = cont.seed else {
+                return ExecutionOutcome::Rejected {
+                    reason: RejectionReason::DicePrefixDiverged,
+                };
+            };
             if cont.rolls.len() != cont.window.rolls_used {
                 return ExecutionOutcome::Rejected {
                     reason: RejectionReason::DicePrefixDiverged,
@@ -525,12 +580,17 @@ pub fn execute_command(
                 take: *choice == ReactionAnswer::Take,
             });
             let prefix: Vec<DieRoll> = cont.rolls.iter().copied().map(Into::into).collect();
+            let rulings = ReplayRulings {
+                confirm_manual: cont.confirm_manual,
+                advantage: cont.advantage,
+                disadvantage: cont.disadvantage,
+            };
             run_with_replay(
                 state,
                 &cont.command,
-                cont.seed,
+                seed,
                 cont.nonce,
-                cont.confirm_manual,
+                rulings,
                 updated_choices,
                 prefix,
             )
@@ -543,16 +603,16 @@ pub fn execute_command(
                     },
                 };
             }
+            // Live random play generates a server-private seed at action start so
+            // any subsequent reaction replay verifies every frozen die against RNG.
+            let seed = ctx.seed.unwrap_or_else(rand::random);
             let nonce = ctx.nonce.unwrap_or_else(rand::random);
-            run_with_replay(
-                state,
-                command,
-                ctx.seed,
-                nonce,
-                ctx.confirm_manual,
-                Vec::new(),
-                Vec::new(),
-            )
+            let rulings = ReplayRulings {
+                confirm_manual: ctx.confirm_manual,
+                advantage: ctx.advantage,
+                disadvantage: ctx.disadvantage,
+            };
+            run_with_replay(state, command, seed, nonce, rulings, Vec::new(), Vec::new())
         }
     }
 }
@@ -560,9 +620,9 @@ pub fn execute_command(
 fn run_with_replay(
     original_state: &EncounterState,
     command: &MemoryCommand,
-    seed: Option<u64>,
+    seed: u64,
     nonce: u64,
-    confirm_manual: Option<bool>,
+    rulings: ReplayRulings,
     choices: Vec<RecordedReactionAnswer>,
     rolls_prefix: Vec<DieRoll>,
 ) -> ExecutionOutcome {
@@ -578,12 +638,12 @@ fn run_with_replay(
         })
         .collect();
     let replay = ReactionReplay::new(nonce, replay_answers);
-    let mut rng = replay.dice(make_rng(seed), rolls_prefix, seed.is_some());
+    // Always verify every frozen die against the captured server-private seed.
+    let mut rng = replay.dice(make_rng(Some(seed)), rolls_prefix, true);
     trial.reaction_replay = Some(replay);
 
     let mut lines = Vec::new();
-    let action_result =
-        run_inner_command(&mut trial, command, confirm_manual, &mut rng, &mut lines);
+    let action_result = run_inner_command(&mut trial, command, rulings, &mut rng, &mut lines);
     let Some(replay) = trial.reaction_replay.take() else {
         return ExecutionOutcome::Rejected {
             reason: RejectionReason::ReplayMismatch,
@@ -614,9 +674,11 @@ fn run_with_replay(
         let continuation = PendingContinuationState {
             schema_version: CONTINUATION_SCHEMA_VERSION,
             command: command.clone(),
-            seed,
+            seed: Some(seed),
             nonce,
-            confirm_manual,
+            confirm_manual: rulings.confirm_manual,
+            advantage: rulings.advantage,
+            disadvantage: rulings.disadvantage,
             choices,
             rolls: frozen_prefix.into_iter().map(Into::into).collect(),
             window: internal_window,
@@ -648,7 +710,7 @@ fn run_with_replay(
 fn run_inner_command(
     state: &mut EncounterState,
     command: &MemoryCommand,
-    confirm_manual: Option<bool>,
+    rulings: ReplayRulings,
     rng: &mut dyn crate::dice::DiceRng,
     lines: &mut Vec<String>,
 ) -> std::result::Result<(), RejectionReason> {
@@ -667,8 +729,8 @@ fn run_inner_command(
                 .map_err(|_| RejectionReason::UnknownCombatant)?;
             if req.unarmed {
                 let options = UnarmedOptions {
-                    advantage: req.adv,
-                    disadvantage: req.dis,
+                    advantage: rulings.advantage,
+                    disadvantage: rulings.disadvantage,
                     no_reactions: false,
                     nonlethal: req.nonlethal,
                     one: req.one,
@@ -687,8 +749,8 @@ fn run_inner_command(
             };
             if req.offhand {
                 let options = AttackOptions {
-                    advantage: req.adv,
-                    disadvantage: req.dis,
+                    advantage: rulings.advantage,
+                    disadvantage: rulings.disadvantage,
                     multi: false,
                     no_reactions: false,
                     nonlethal: req.nonlethal,
@@ -704,8 +766,8 @@ fn run_inner_command(
             }
             if req.adjacent {
                 let options = AttackOptions {
-                    advantage: req.adv,
-                    disadvantage: req.dis,
+                    advantage: rulings.advantage,
+                    disadvantage: rulings.disadvantage,
                     multi: false,
                     no_reactions: false,
                     nonlethal: req.nonlethal,
@@ -720,8 +782,8 @@ fn run_inner_command(
                 });
             }
             let options = AttackOptions {
-                advantage: req.adv,
-                disadvantage: req.dis,
+                advantage: rulings.advantage,
+                disadvantage: rulings.disadvantage,
                 multi: req.multi,
                 no_reactions: false,
                 nonlethal: req.nonlethal,
@@ -753,8 +815,8 @@ fn run_inner_command(
                 slot_level: req.slot,
                 material: req.material.clone(),
                 ignore_components: false,
-                advantage: req.adv,
-                disadvantage: req.dis,
+                advantage: rulings.advantage,
+                disadvantage: rulings.disadvantage,
                 no_reactions: false,
                 nonlethal: req.nonlethal,
                 zone: ZoneCastOptions {
@@ -777,7 +839,7 @@ fn run_inner_command(
                 &who,
                 &req.ability,
                 &options,
-                confirm_manual,
+                rulings.confirm_manual,
                 rng,
                 lines,
             )
@@ -902,6 +964,11 @@ fn build_events(
                 actor: Some(actor.clone()),
                 target: Some(target.clone()),
                 ability: ability.clone(),
+                amount: None,
+                temp_hp_absorbed: None,
+                condition: None,
+                condition_added: None,
+                reaction_taken: None,
                 detail: format!("{actor} attacks {target}"),
                 is_public: true,
                 actor_only: false,
@@ -916,6 +983,11 @@ fn build_events(
                 actor: Some(actor.clone()),
                 target: None,
                 ability: ability.clone(),
+                amount: None,
+                temp_hp_absorbed: None,
+                condition: None,
+                condition_added: None,
+                reaction_taken: None,
                 detail: format!("{actor} casts {}", req.ability),
                 is_public: true,
                 actor_only: false,
@@ -926,9 +998,8 @@ fn build_events(
     };
 
     // 2. One structured reaction event per answered reaction window.
-    //    Taking a reaction is observable to anyone who sees the reactor; passing
-    //    is visible only to the reactor's controlling player so unused reaction
-    //    capabilities of unauthorized combatants never leak.
+    //    Taking a reaction is observable to anyone who visually sees the reactor;
+    //    passing is visible only to the reactor's controlling player.
     for answered in choices {
         let who = &answered.window.who;
         let reaction = &answered.window.reaction;
@@ -937,6 +1008,11 @@ fn build_events(
             actor: Some(who.clone()),
             target: None,
             ability: Some(reaction.clone()),
+            amount: None,
+            temp_hp_absorbed: None,
+            condition: None,
+            condition_added: None,
+            reaction_taken: Some(answered.take),
             detail: if answered.take {
                 format!("{who} uses {reaction}")
             } else {
@@ -947,17 +1023,37 @@ fn build_events(
         });
     }
 
-    // 3. Per-target observable effects (HP and condition changes) derived from
-    //    actual resource deltas; resource pool spends remain internal.
+    // 3. Per-target observable effects (HP + temporary HP absorption and
+    //    condition changes); resource pool spends remain server-internal.
     for delta in resource_deltas {
-        if delta.hp_delta < 0 {
-            let dmg = -delta.hp_delta;
+        let hp_lost = (-delta.hp_delta).max(0);
+        let temp_lost = (-delta.temp_hp_delta).max(0);
+        let total_damage = hp_lost + temp_lost;
+        if total_damage > 0 {
+            let detail = if temp_lost > 0 && hp_lost == 0 {
+                format!(
+                    "{} takes {total_damage} damage (absorbed by temporary HP)",
+                    delta.combatant
+                )
+            } else if temp_lost > 0 {
+                format!(
+                    "{} takes {total_damage} damage ({temp_lost} absorbed by temporary HP)",
+                    delta.combatant
+                )
+            } else {
+                format!("{} takes {total_damage} damage", delta.combatant)
+            };
             events.push(CombatEvent {
                 kind: CombatEventKind::Damage,
                 actor: primary_actor.clone(),
                 target: Some(delta.combatant.clone()),
                 ability: primary_ability.clone(),
-                detail: format!("{} takes {dmg} damage", delta.combatant),
+                amount: Some(total_damage),
+                temp_hp_absorbed: (temp_lost > 0).then_some(temp_lost),
+                condition: None,
+                condition_added: None,
+                reaction_taken: None,
+                detail,
                 is_public: true,
                 actor_only: false,
             });
@@ -967,6 +1063,11 @@ fn build_events(
                 actor: primary_actor.clone(),
                 target: Some(delta.combatant.clone()),
                 ability: primary_ability.clone(),
+                amount: Some(-delta.hp_delta),
+                temp_hp_absorbed: None,
+                condition: None,
+                condition_added: None,
+                reaction_taken: None,
                 detail: format!("{} regains {} HP", delta.combatant, delta.hp_delta),
                 is_public: true,
                 actor_only: false,
@@ -978,6 +1079,11 @@ fn build_events(
                 actor: primary_actor.clone(),
                 target: Some(delta.combatant.clone()),
                 ability: primary_ability.clone(),
+                amount: None,
+                temp_hp_absorbed: None,
+                condition: Some(cond.clone()),
+                condition_added: Some(true),
+                reaction_taken: None,
                 detail: format!("{} gains {cond}", delta.combatant),
                 is_public: true,
                 actor_only: false,
@@ -989,6 +1095,11 @@ fn build_events(
                 actor: primary_actor.clone(),
                 target: Some(delta.combatant.clone()),
                 ability: primary_ability.clone(),
+                amount: None,
+                temp_hp_absorbed: None,
+                condition: Some(cond.clone()),
+                condition_added: Some(false),
+                reaction_taken: None,
                 detail: format!("{} loses {cond}", delta.combatant),
                 is_public: true,
                 actor_only: false,
@@ -1005,6 +1116,11 @@ fn build_events(
             actor: primary_actor.clone(),
             target: None,
             ability: primary_ability.clone(),
+            amount: None,
+            temp_hp_absorbed: None,
+            condition: None,
+            condition_added: None,
+            reaction_taken: None,
             detail: line.clone(),
             is_public: false,
             actor_only: false,

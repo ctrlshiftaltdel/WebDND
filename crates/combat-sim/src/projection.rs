@@ -6,16 +6,22 @@
 //! - Every grid cell and ToTM zone is classified as [`KnowledgeState::Visible`],
 //!   [`KnowledgeState::ExploredUnseen`], or [`KnowledgeState::Unexplored`] using
 //!   the engine's light, obscurement, cover, door, and sense rules.
+//! - Distinguishes visual sight from non-visual location senses (such as
+//!   tremorsense): location-only detection never reveals appearance, conditions,
+//!   or visual combat events.
 //! - Public tokens (`obj-*`, `zone-*`) are assigned strictly within the visible
 //!   set so adding, removing, or reordering hidden entities never shifts tokens.
+//! - Active zone origins and casters are omitted whenever the origin cell/zone
+//!   or caster is unknown/unseen.
 //! - Movement reachability, paths, and AoE previews are computed strictly over
 //!   the player's projected map (current visible view overlaid on historical
 //!   static memory), so unseen off-screen door or edge changes cannot leak.
-//! - Available actions reflect turn ownership, pending reaction windows,
-//!   incapacitation, action economy, and remaining resources.
+//! - Available actions enumerate both `actions` and `features`, reflecting turn
+//!   ownership, pending reaction windows, incapacitation, action economy, and
+//!   remaining resources.
 //! - Projection never mutates `EncounterState` or `PlayerObservationMemory`;
-//!   newly observed static snapshots are returned in [`PlayerObservationDelta`]
-//!   so the server can commit them explicitly.
+//!   newly observed static snapshots and observed edge removals are returned in
+//!   [`PlayerObservationDelta`] so the server can commit them explicitly.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -27,13 +33,17 @@ use crate::engine::{
     can_see, effective_light_at, is_incapacitated, locates_by_tremorsense, obscurement_at,
     parse_senses, Visibility,
 };
-use crate::memory::{CombatEvent, PendingContinuationState, PublicReactionNotice};
+use crate::memory::{CombatEvent, CombatEventKind, PendingContinuationState, PublicReactionNotice};
 use crate::player::generic_appearance;
 use crate::space::{
     area_cells, AreaShape, AreaSpecV1, CellPos, Facing, Footprint, Position, Space, SpaceView,
     SpatialPose, SpatialProfile,
 };
 use crate::state::{CombatantState, EncounterState, ZoneOrigin};
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// Three-state player knowledge classification for map tiles and zones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +124,9 @@ impl PlayerObservationMemory {
             self.edges
                 .insert((edge.a.clone(), edge.b.clone()), edge.clone());
         }
+        for removed in &delta.removed_edges {
+            self.edges.remove(removed);
+        }
     }
 }
 
@@ -126,6 +139,8 @@ pub struct PlayerObservationDelta {
     pub observed_zones: Vec<ObservedZoneSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observed_edges: Vec<ObservedEdgeSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_edges: Vec<(String, String)>,
 }
 
 impl PlayerObservationDelta {
@@ -133,6 +148,7 @@ impl PlayerObservationDelta {
         self.observed_cells.is_empty()
             && self.observed_zones.is_empty()
             && self.observed_edges.is_empty()
+            && self.removed_edges.is_empty()
     }
 }
 
@@ -250,7 +266,10 @@ pub struct ProjectedActiveZone {
     pub token: String,
     pub shape: String,
     pub size_ft: i32,
-    pub origin: String,
+    /// Present ONLY when the zone's origin cell/zone is known or its caster is
+    /// visually seen; omitted when the origin is hidden behind unexplored space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -262,6 +281,10 @@ pub struct ProjectedCombatant {
     pub display_name: String,
     pub is_controlled: bool,
     pub unidentified: bool,
+    /// True when detected only via a non-visual location sense (such as
+    /// tremorsense): omits appearance, conditions, and visual event access.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sensed_only: bool,
     pub position: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell: Option<[i32; 2]>,
@@ -338,7 +361,8 @@ pub struct PlayerViewOutput {
     pub previews: Option<ProjectedPreviews>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ProjectedEvent>,
-    /// Separate delta of newly perceived static terrain/doors for optional persistence.
+    /// Separate delta of newly perceived static terrain/doors/removals for
+    /// optional persistence.
     pub observation_delta: PlayerObservationDelta,
 }
 
@@ -428,13 +452,15 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
         }
     };
 
-    let mut visible_indices = BTreeSet::new();
+    // Distinguish visually seen combatants from tremorsense-only detections.
+    let mut visually_seen_indices = BTreeSet::new();
+    let mut tremorsense_only_indices = BTreeSet::new();
     for (idx, c) in state.combatants.iter().enumerate() {
         if c.dormant {
             continue;
         }
         if is_controlled(c) {
-            visible_indices.insert(idx);
+            visually_seen_indices.insert(idx);
             continue;
         }
         let in_visible_region = match mode {
@@ -443,31 +469,45 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                 .is_some_and(|[x, y]| visible_cell_set.contains(&(x, y))),
             ProjectionMode::Zones => visible_zone_set.contains(&c.zone),
         };
-        if observers.iter().any(|&obs| {
-            let seen = in_visible_region && {
+        let seen = observers.iter().any(|&obs| {
+            in_visible_region && {
                 let view = can_see(state, obs, idx);
                 matches!(
                     view.visibility,
                     Visibility::Clear | Visibility::LightlyObscured
                 )
-            };
-            seen || locates_by_tremorsense(state, obs, idx)
-        }) {
-            visible_indices.insert(idx);
+            }
+        });
+        if seen {
+            visually_seen_indices.insert(idx);
+        } else if observers
+            .iter()
+            .any(|&obs| locates_by_tremorsense(state, obs, idx))
+        {
+            tremorsense_only_indices.insert(idx);
         }
     }
 
+    let detected_indices: BTreeSet<usize> = visually_seen_indices
+        .union(&tremorsense_only_indices)
+        .copied()
+        .collect();
+
     let mut unit_counter = 0usize;
-    let mut name_replacements: Vec<(String, String)> = Vec::new();
     let mut token_by_idx: BTreeMap<usize, (String, String)> = BTreeMap::new();
+    let mut visual_name_by_lower: BTreeMap<String, String> = BTreeMap::new();
     let mut combatants_out = Vec::new();
 
-    for &idx in &visible_indices {
+    for &idx in &detected_indices {
         let c = &state.combatants[idx];
         let controlled = is_controlled(c);
+        let sensed_only = tremorsense_only_indices.contains(&idx);
         unit_counter += 1;
         let (display_name, unidentified) = if controlled {
             (c.name.clone(), false)
+        } else if sensed_only {
+            // Tremorsense grants location only: never reveal appearance or identity.
+            ("Unknown creature (tremorsense)".to_string(), true)
         } else {
             resolve_display_name(c, &identified_lower, &appearances_lower)
         };
@@ -476,10 +516,10 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
         } else {
             format!("unit-{unit_counter}")
         };
-        if !controlled && unidentified {
-            name_replacements.push((c.name.clone(), display_name.clone()));
-        }
         token_by_idx.insert(idx, (token.clone(), display_name.clone()));
+        if !sensed_only {
+            visual_name_by_lower.insert(c.name.to_ascii_lowercase(), display_name.clone());
+        }
 
         let footprint = c
             .pose
@@ -492,7 +532,12 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
             Some([x, y]) => format!("({x},{y})"),
             None => c.zone.clone(),
         };
-        let conditions = c.conditions.iter().map(|ac| ac.condition.clone()).collect();
+        // Tremorsense-only targets do not expose visual conditions.
+        let conditions = if sensed_only {
+            Vec::new()
+        } else {
+            c.conditions.iter().map(|ac| ac.condition.clone()).collect()
+        };
         let resources = if controlled {
             c.resources
                 .iter()
@@ -507,6 +552,7 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
             display_name,
             is_controlled: controlled,
             unidentified,
+            sensed_only,
             position,
             cell,
             footprint: [footprint.width, footprint.depth],
@@ -518,18 +564,6 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
             resources,
         });
     }
-
-    // Mask unseen combatant names too so event text cannot leak them.
-    for c in &state.combatants {
-        if !is_controlled(c) && !name_replacements.iter().any(|(real, _)| real == &c.name) {
-            let (masked, unidentified) =
-                resolve_display_name(c, &identified_lower, &appearances_lower);
-            if unidentified {
-                name_replacements.push((c.name.clone(), masked));
-            }
-        }
-    }
-    name_replacements.sort_by_key(|(real, _)| Reverse(real.chars().count()));
 
     let active_turn = if state.round > 0 {
         state.initiative.get(state.turn).and_then(|&idx| {
@@ -552,6 +586,13 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
     let mut next_object_token = 1usize;
     let mut active_zone_token_map: BTreeMap<usize, String> = BTreeMap::new();
     let mut next_zone_token = 1usize;
+
+    let zone_vis_ctx = ActiveZoneVisContext {
+        visible_cells: &visible_cell_set,
+        visible_zones: &visible_zone_set,
+        last_observed: input.last_observed,
+        visual_name_by_lower: &visual_name_by_lower,
+    };
 
     match state.space() {
         Some(SpaceView::Grid(grid_space)) => {
@@ -599,8 +640,6 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        // Sort by public display name so reordering hidden or same-cell objects
-                        // never changes public tokens.
                         objects.sort_by(|a, b| a.1.cmp(&b.1));
                         let projected_objects = objects
                             .into_iter()
@@ -623,7 +662,7 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                         let active_zones = visible_zones_at_position(
                             state,
                             &cell_pos,
-                            &name_replacements,
+                            &zone_vis_ctx,
                             &mut active_zone_token_map,
                             &mut next_zone_token,
                         );
@@ -643,7 +682,6 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                             active_zones,
                         });
                     } else if let Some(prev) = input.last_observed.cells.get(&(x, y)) {
-                        // Explored but currently unseen: static snapshot only.
                         cells_out.push(ProjectedCell {
                             x,
                             y,
@@ -658,7 +696,6 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                             active_zones: Vec::new(),
                         });
                     } else {
-                        // Unexplored placeholder: no terrain, light, objects, or asset IDs.
                         cells_out.push(ProjectedCell {
                             x,
                             y,
@@ -725,7 +762,7 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                         let active_zones = visible_zones_at_position(
                             state,
                             &zone_pos,
-                            &name_replacements,
+                            &zone_vis_ctx,
                             &mut active_zone_token_map,
                             &mut next_zone_token,
                         );
@@ -755,7 +792,6 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                             active_zones: Vec::new(),
                         });
                     }
-                    // Unexplored ToTM zones are omitted so internal topology and IDs never leak.
                 }
 
                 // Preserve ExploredUnseen zones from memory even if removed off-screen.
@@ -822,24 +858,32 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
                     });
                 }
 
-                // 2. Previously observed edges whose endpoints are BOTH currently unseen
-                //    must be served strictly from `last_observed.edges`, so off-screen
-                //    edge deletions or door changes never leak before re-observation.
+                // 2. Reconcile previously observed edges:
+                //    - If at least one endpoint IS currently visible and the edge is
+                //      absent from `scene.edges`, record its observed removal in
+                //      `delta.removed_edges` so it won't resurrect after leaving.
+                //    - If NEITHER endpoint is currently visible, serve strictly from
+                //      `last_observed.edges` as `ExploredUnseen` so off-screen
+                //      deletions never leak before re-observation.
                 for (key, prev) in &input.last_observed.edges {
-                    let a_vis = visible_zone_set.contains(&prev.a);
-                    let b_vis = visible_zone_set.contains(&prev.b);
-                    if a_vis || b_vis || emitted_edges.contains(key) {
+                    if emitted_edges.contains(key) {
                         continue;
                     }
-                    edges_out.push(ProjectedEdge {
-                        a: prev.a.clone(),
-                        b: prev.b.clone(),
-                        distance_ft: prev.distance_ft,
-                        difficult: prev.difficult,
-                        one_way: prev.one_way,
-                        door_state: prev.door_state,
-                        knowledge: KnowledgeState::ExploredUnseen,
-                    });
+                    let a_vis = visible_zone_set.contains(&prev.a);
+                    let b_vis = visible_zone_set.contains(&prev.b);
+                    if a_vis || b_vis {
+                        delta.removed_edges.push(key.clone());
+                    } else {
+                        edges_out.push(ProjectedEdge {
+                            a: prev.a.clone(),
+                            b: prev.b.clone(),
+                            distance_ft: prev.distance_ft,
+                            difficult: prev.difficult,
+                            one_way: prev.one_way,
+                            door_state: prev.door_state,
+                            knowledge: KnowledgeState::ExploredUnseen,
+                        });
+                    }
                 }
             }
         }
@@ -863,20 +907,14 @@ pub fn project_player_view(input: &PlayerViewInput<'_>) -> PlayerViewOutput {
             &cells_out,
             &zones_out,
             &edges_out,
-            &visible_indices,
+            &detected_indices,
             &token_by_idx,
             &controlled_lower,
             req,
         )
     });
 
-    let events = project_events(
-        input.events,
-        &controlled_lower,
-        &visible_indices,
-        state,
-        &name_replacements,
-    );
+    let events = project_events(input.events, &controlled_lower, &visual_name_by_lower);
 
     PlayerViewOutput {
         mode,
@@ -917,8 +955,6 @@ fn can_observer_see_position(
     let target_obs = obscurement_at(state, target_pos);
 
     if in_range(senses.truesight) {
-        // Truesight penetrates darkness and magical darkness, but non-magical
-        // heavy obscurement (such as dense fog/foliage) still blocks sight.
         let non_magical_heavy = is_non_magical_heavy_obscurement(state, obs_pos.as_ref())
             || is_non_magical_heavy_obscurement(state, target_pos);
         return !non_magical_heavy;
@@ -990,8 +1026,6 @@ fn compute_available_actions(
 ) -> Vec<ProjectedAction> {
     let mut actions = Vec::new();
 
-    // While a reaction window is open, normal actions are paused; only the
-    // eligible controlled reactor may respond to that reaction window.
     if let Some(cont) = pending {
         for &idx in observers {
             let c = &state.combatants[idx];
@@ -1034,33 +1068,43 @@ fn compute_available_actions(
                 }
             }
         }
-        if let Some(entries) = &c.creature.actions {
-            for entry in entries {
-                let Ok(resolved) = state.content.resolve_ability(entry) else {
-                    continue;
-                };
-                let activation = resolved.ability.activation;
-                let econ_ok = match activation {
-                    Activation::Action => !c.action_used,
-                    Activation::Bonus => !c.bonus_action_used,
-                    Activation::Free => true,
-                    Activation::Reaction
-                    | Activation::Passive
-                    | Activation::Legendary
-                    | Activation::Lair => false,
-                };
-                if !econ_ok {
-                    continue;
-                }
-                if !has_ability_resources(c, &resolved.ability, entry) {
-                    continue;
-                }
-                actions.push(ProjectedAction {
-                    actor: c.name.clone(),
-                    id: entry.id().to_string(),
-                    kind: "ability".to_string(),
-                });
+        // Enumerate both `actions` and `features` (matching engine resolution).
+        let mut seen_abilities = BTreeSet::new();
+        for entry in c
+            .creature
+            .actions
+            .iter()
+            .flatten()
+            .chain(c.creature.features.iter().flatten())
+        {
+            let Ok(resolved) = state.content.resolve_ability(entry) else {
+                continue;
+            };
+            let ability_id = resolved.ability.id.clone();
+            if !seen_abilities.insert(ability_id.clone()) {
+                continue;
             }
+            let activation = resolved.ability.activation;
+            let econ_ok = match activation {
+                Activation::Action => !c.action_used,
+                Activation::Bonus => !c.bonus_action_used,
+                Activation::Free => true,
+                Activation::Reaction
+                | Activation::Passive
+                | Activation::Legendary
+                | Activation::Lair => false,
+            };
+            if !econ_ok {
+                continue;
+            }
+            if !has_ability_resources(c, &resolved.ability, entry) {
+                continue;
+            }
+            actions.push(ProjectedAction {
+                actor: c.name.clone(),
+                id: ability_id,
+                kind: "ability".to_string(),
+            });
         }
     }
 
@@ -1139,10 +1183,17 @@ fn resolve_display_name(
     (generic_appearance(&c.creature), true)
 }
 
+struct ActiveZoneVisContext<'a> {
+    visible_cells: &'a BTreeSet<(i32, i32)>,
+    visible_zones: &'a BTreeSet<String>,
+    last_observed: &'a PlayerObservationMemory,
+    visual_name_by_lower: &'a BTreeMap<String, String>,
+}
+
 fn visible_zones_at_position(
     state: &EncounterState,
     pos: &Position,
-    replacements: &[(String, String)],
+    ctx: &ActiveZoneVisContext<'_>,
     zone_token_map: &mut BTreeMap<usize, String>,
     next_zone_token: &mut usize,
 ) -> Vec<ProjectedActiveZone> {
@@ -1168,11 +1219,32 @@ fn visible_zones_at_position(
                 *length_ft,
             ),
         };
+        // Only expose origin when the fixed origin position is visible/known
+        // or the caster is visually seen; hide unseen/unexplored origins.
         let origin = match &zone.origin {
-            ZoneOrigin::Caster { name } => mask_line(name, replacements),
+            ZoneOrigin::Caster { name } => ctx
+                .visual_name_by_lower
+                .get(&name.to_ascii_lowercase())
+                .cloned(),
             ZoneOrigin::Fixed { position, .. } => match position {
-                Position::Cell { x, y } => format!("({x},{y})"),
-                Position::Zone { zone } => zone.clone(),
+                Position::Cell { x, y } => {
+                    if ctx.visible_cells.contains(&(*x, *y))
+                        || ctx.last_observed.cells.contains_key(&(*x, *y))
+                    {
+                        Some(format!("({x},{y})"))
+                    } else {
+                        None
+                    }
+                }
+                Position::Zone { zone: origin_zone } => {
+                    if ctx.visible_zones.contains(origin_zone)
+                        || ctx.last_observed.zones.contains_key(origin_zone)
+                    {
+                        Some(origin_zone.clone())
+                    } else {
+                        None
+                    }
+                }
             },
         };
         let tags = zone
@@ -1207,7 +1279,7 @@ fn build_previews(
     projected_cells: &[ProjectedCell],
     projected_zones: &[ProjectedZone],
     projected_edges: &[ProjectedEdge],
-    visible_indices: &BTreeSet<usize>,
+    detected_indices: &BTreeSet<usize>,
     token_by_idx: &BTreeMap<usize, (String, String)>,
     controlled_lower: &BTreeSet<String>,
     req: &PreviewRequest,
@@ -1218,7 +1290,6 @@ fn build_previews(
     let mut aoe_targets = Vec::new();
     let mut aoe_error = None;
 
-    // Build player-only known graph: visible view overlaid on historical static memory.
     let known_cells: BTreeMap<(i32, i32), (bool, bool)> = projected_cells
         .iter()
         .filter(|c| c.knowledge != KnowledgeState::Unexplored)
@@ -1356,7 +1427,7 @@ fn build_previews(
             }
 
             if aoe_error.is_none() {
-                for &idx in visible_indices {
+                for &idx in detected_indices {
                     let c_pos = state.combatants[idx].position();
                     if aoe_affected.contains(&c_pos) {
                         if let Some((token, _)) = token_by_idx.get(&idx) {
@@ -1418,7 +1489,6 @@ fn dijkstra_projected_grid(
             if wall {
                 continue;
             }
-            // Prevent cutting diagonal corners past walls or unknown cells.
             if dx != 0 && dy != 0 {
                 let adj1 = known_cells
                     .get(&(cur.0 + dx, cur.1))
@@ -1543,53 +1613,118 @@ fn reconstruct_zone_path(
     rev
 }
 
+/// Project structured events strictly field-by-field using visually authorized
+/// participants, never applying global substring replacement across unseen names.
 fn project_events(
     events: &[CombatEvent],
     controlled_lower: &BTreeSet<String>,
-    visible_indices: &BTreeSet<usize>,
-    state: &EncounterState,
-    replacements: &[(String, String)],
+    visual_name_by_lower: &BTreeMap<String, String>,
 ) -> Vec<ProjectedEvent> {
-    let visible_names: BTreeSet<String> = visible_indices
-        .iter()
-        .map(|&i| state.combatants[i].name.to_ascii_lowercase())
-        .collect();
-    events
-        .iter()
-        .filter(|ev| {
-            if !ev.is_public {
-                return false;
-            }
-            if ev.actor_only {
-                return ev
-                    .actor
-                    .as_ref()
-                    .is_some_and(|a| controlled_lower.contains(&a.to_ascii_lowercase()));
-            }
-            if let Some(target) = ev.target.as_ref() {
-                let tl = target.to_ascii_lowercase();
-                if !controlled_lower.contains(&tl) && !visible_names.contains(&tl) {
-                    return false;
-                }
-                return true;
-            }
-            ev.actor.as_ref().is_none_or(|a| {
-                let al = a.to_ascii_lowercase();
-                controlled_lower.contains(&al) || visible_names.contains(&al)
-            })
-        })
-        .map(|ev| ProjectedEvent {
-            kind: format!("{:?}", ev.kind).to_ascii_lowercase(),
-            detail: mask_line(&ev.detail, replacements),
-        })
-        .collect()
-}
+    let mut out = Vec::new();
 
-fn mask_line(line: &str, replacements: &[(String, String)]) -> String {
-    let mut out = line.to_string();
-    for (real, masked) in replacements {
-        out = out.replace(real, masked);
+    for ev in events {
+        if !ev.is_public {
+            continue;
+        }
+
+        let actor_lower = ev.actor.as_deref().map(str::to_ascii_lowercase);
+        let target_lower = ev.target.as_deref().map(str::to_ascii_lowercase);
+
+        if ev.actor_only {
+            let is_ctrl_actor = actor_lower
+                .as_deref()
+                .is_some_and(|a| controlled_lower.contains(a));
+            if !is_ctrl_actor {
+                continue;
+            }
+        }
+
+        let actor_label = actor_lower
+            .as_deref()
+            .and_then(|a| visual_name_by_lower.get(a))
+            .cloned();
+        let target_label = target_lower
+            .as_deref()
+            .and_then(|t| visual_name_by_lower.get(t))
+            .cloned();
+
+        // Authorization gate:
+        // - If the event has a target, the target must be controlled or visually seen.
+        // - If targetless, the actor must be controlled or visually seen.
+        if ev.target.is_some() {
+            if target_label.is_none() {
+                continue;
+            }
+        } else if ev.actor.is_some() && actor_label.is_none() {
+            continue;
+        }
+
+        let detail = match ev.kind {
+            CombatEventKind::Attack => {
+                let actor = actor_label.as_deref().unwrap_or("an unseen attacker");
+                let target = target_label.as_deref().unwrap_or("a target");
+                format!("{actor} attacks {target}")
+            }
+            CombatEventKind::Cast => {
+                let Some(actor) = actor_label.as_deref() else {
+                    continue;
+                };
+                let ability = ev.ability.as_deref().unwrap_or("an ability");
+                format!("{actor} casts {ability}")
+            }
+            CombatEventKind::Reaction => {
+                let Some(actor) = actor_label.as_deref() else {
+                    continue;
+                };
+                let reaction = ev.ability.as_deref().unwrap_or("a reaction");
+                if ev.reaction_taken == Some(false) {
+                    format!("{actor} declines {reaction}")
+                } else {
+                    format!("{actor} uses {reaction}")
+                }
+            }
+            CombatEventKind::Damage => {
+                let Some(target) = target_label.as_deref() else {
+                    continue;
+                };
+                match ev.amount {
+                    Some(amount) if amount > 0 => match ev.temp_hp_absorbed {
+                        Some(abs) if abs > 0 && abs >= amount => {
+                            format!("{target} takes {amount} damage (absorbed by temporary HP)")
+                        }
+                        Some(abs) if abs > 0 => {
+                            format!(
+                                "{target} takes {amount} damage ({abs} absorbed by temporary HP)"
+                            )
+                        }
+                        _ => format!("{target} takes {amount} damage"),
+                    },
+                    Some(amount) if amount < 0 => {
+                        format!("{target} regains {} HP", -amount)
+                    }
+                    _ => format!("{target} takes damage"),
+                }
+            }
+            CombatEventKind::Condition => {
+                let Some(target) = target_label.as_deref() else {
+                    continue;
+                };
+                let cond = ev.condition.as_deref().unwrap_or("a condition");
+                if ev.condition_added == Some(false) {
+                    format!("{target} loses {cond}")
+                } else {
+                    format!("{target} gains {cond}")
+                }
+            }
+            CombatEventKind::System => continue,
+        };
+
+        out.push(ProjectedEvent {
+            kind: format!("{:?}", ev.kind).to_ascii_lowercase(),
+            detail,
+        });
     }
+
     out
 }
 

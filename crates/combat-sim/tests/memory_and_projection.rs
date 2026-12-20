@@ -8,20 +8,24 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use combat_sim::content::schema::{Light, Obscurement, Scene};
+use combat_sim::content::schema::{
+    Ability, AbilityEntry, Activation, Light, Obscurement, Scene, ZoneTag,
+};
 use combat_sim::content::{ContentRegistry, ContentSources};
 use combat_sim::dice::{seeded_rng, DiceRng};
 use combat_sim::memory::{
-    execute_command, ExecutionContext, ExecutionOutcome, MemoryAttackCommand, MemoryCastCommand,
-    MemoryCommand, PendingContinuationState, ReactionAnswer, RecordedDieRoll, RejectionReason,
-    CONTINUATION_SCHEMA_VERSION,
+    execute_command, CombatEventKind, ExecutionContext, ExecutionOutcome, MemoryAttackCommand,
+    MemoryCastCommand, MemoryCommand, PendingContinuationState, ReactionAnswer, RecordedDieRoll,
+    RejectionReason, CONTINUATION_SCHEMA_VERSION,
 };
 use combat_sim::projection::{
     project_player_view, AoePreviewQuery, KnowledgeState, PlayerObservationMemory, PlayerViewInput,
     PreviewRequest, ProjectionMode,
 };
 use combat_sim::space::{AreaShape, Facing, Position};
-use combat_sim::state::{ActiveCondition, EncounterState, NewEncounter};
+use combat_sim::state::{
+    ActiveCondition, ActiveZone, EncounterState, NewEncounter, ZoneGeometry, ZoneOrigin,
+};
 use serde::{Deserialize, Serialize};
 
 fn temp_dir(label: &str) -> std::path::PathBuf {
@@ -40,8 +44,6 @@ fn default_attack(attacker: &str, target: &str, attack: Option<&str>) -> MemoryA
         attacker: attacker.into(),
         target: target.into(),
         attack: attack.map(Into::into),
-        adv: false,
-        dis: false,
         multi: false,
         nonlethal: false,
         unarmed: false,
@@ -61,8 +63,6 @@ fn default_cast(who: &str, ability: &str, targets: Vec<&str>) -> MemoryCastComma
         option: None,
         slot: None,
         material: None,
-        adv: false,
-        dis: false,
         nonlethal: false,
         exempt: vec![],
         unanchored: false,
@@ -2202,4 +2202,1193 @@ fn pr12_reg7_independent_subprocess_resume_and_zero_cwd_io() {
     assert_eq!(sub_result.hero_hp, ref_hp);
     assert_eq!(sub_result.hero_slot, ref_slot);
     assert_eq!(sub_result.dice_rolls, ref_rolls);
+}
+
+// ============================================================================
+// PR #12 Round-2 Review Regression Tests (#1 – #9)
+// ============================================================================
+
+/// Round-2 Regression #1 (P1): Live random mode (`ExecutionContext::random()`)
+/// captures a server-private seed so tampering an unused advantage die OR
+/// clearing `seed` is rejected with `DicePrefixDiverged` and leaves state intact.
+#[test]
+fn r2_reg1_random_mode_verifies_unused_advantage_die_and_missing_seed() {
+    let state = load_hit_shield_state("2024");
+    let before = state.clone();
+    let attack = MemoryCommand::Attack(default_attack("Source", "Hero", Some("claw")));
+
+    // Run live random mode with server-granted advantage until a Shield window opens.
+    let cont = (0..500)
+        .find_map(|_| {
+            match execute_command(
+                &state,
+                None,
+                &attack,
+                &ExecutionContext::random().with_advantage(true),
+            ) {
+                ExecutionOutcome::Pending { continuation, .. } if continuation.rolls.len() == 2 => {
+                    Some(continuation)
+                }
+                _ => None,
+            }
+        })
+        .expect("random advantage attack should open a Shield window within 500 tries");
+
+    assert!(
+        cont.seed.is_some(),
+        "random mode must persist a server-private seed in continuation"
+    );
+    assert_eq!(cont.window.rolls_used, 2);
+
+    // 1. Clean JSON round-trip in random mode settles and preserves both attack dice.
+    let restored =
+        PendingContinuationState::from_json(&cont.to_json().unwrap()).expect("round-trip");
+    let pass = MemoryCommand::RespondReaction {
+        reaction_id: restored.window.id.clone(),
+        actor: "Hero".into(),
+        choice: ReactionAnswer::Pass,
+    };
+    match execute_command(&state, Some(&restored), &pass, &ExecutionContext::random()) {
+        ExecutionOutcome::Settled { dice_rolls, .. } => {
+            assert_eq!(dice_rolls[0], cont.rolls[0]);
+            assert_eq!(dice_rolls[1], cont.rolls[1]);
+        }
+        other => panic!("clean random-mode resume must settle, got {other:?}"),
+    }
+
+    // 2. Tamper ONLY the unused lower die (keep length, sides, and winning hit roll intact).
+    let mut tampered_unused = (*cont).clone();
+    let unused_idx = if tampered_unused.rolls[0].value <= tampered_unused.rolls[1].value {
+        0
+    } else {
+        1
+    };
+    let old_val = tampered_unused.rolls[unused_idx].value;
+    tampered_unused.rolls[unused_idx].value = if old_val == 1 { 2 } else { 1 };
+    match execute_command(
+        &state,
+        Some(&tampered_unused),
+        &pass,
+        &ExecutionContext::random(),
+    ) {
+        ExecutionOutcome::Rejected { reason } => {
+            assert_eq!(reason, RejectionReason::DicePrefixDiverged);
+        }
+        other => panic!("tampered unused advantage die must be rejected, got {other:?}"),
+    }
+
+    // 3. Clearing `seed` must NOT silently downgrade; must reject with DicePrefixDiverged.
+    let mut missing_seed = (*cont).clone();
+    missing_seed.seed = None;
+    match execute_command(
+        &state,
+        Some(&missing_seed),
+        &pass,
+        &ExecutionContext::random(),
+    ) {
+        ExecutionOutcome::Rejected { reason } => {
+            assert_eq!(reason, RejectionReason::DicePrefixDiverged);
+        }
+        other => panic!("missing seed in continuation must be rejected, got {other:?}"),
+    }
+
+    assert_eq!(
+        state, before,
+        "state must remain untouched after rejections"
+    );
+}
+
+/// Round-2 Regression #2 (P1): ActiveZone overlapping a visible cell/zone must
+/// hide its origin cell/zone and caster whenever the origin is behind an
+/// unexplored door, keeping paired A/B public outputs byte-identical.
+#[test]
+fn r2_reg2_active_zone_hides_unexplored_origin_and_caster() {
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    // --- Part A: ToTM Zones A/B behind locked door ---
+    let mut zones_a = load_paired_zones_state("A", true);
+    let mut zones_b = load_paired_zones_state("B", true);
+    zones_a.zones.push(ActiveZone {
+        id: "aura-a".into(),
+        ability: "darkness".into(),
+        source: Some("Gilded Gargoyle".into()),
+        cast_level: Some(2),
+        geometry: ZoneGeometry::Area {
+            shape: AreaShape::Sphere,
+            size_ft: 30,
+            width_ft: None,
+        },
+        origin: ZoneOrigin::Fixed {
+            position: Position::Zone {
+                zone: "vault-alpha".into(),
+            },
+            facing: None,
+        },
+        follow_caster: false,
+        tags: vec![ZoneTag::DifficultTerrain],
+        dc: None,
+        remaining_rounds: Some(10),
+        concentration: false,
+        fired: BTreeMap::new(),
+        created_round: 1,
+        side: None,
+        anchored: false,
+        immune: Vec::new(),
+        manual: None,
+        damage_pool_remaining: None,
+        charge_stacks: 0,
+    });
+    zones_b.zones.push(ActiveZone {
+        id: "aura-b".into(),
+        ability: "darkness".into(),
+        source: Some("Shadow Wraith".into()),
+        cast_level: Some(2),
+        geometry: ZoneGeometry::Area {
+            shape: AreaShape::Sphere,
+            size_ft: 30,
+            width_ft: None,
+        },
+        origin: ZoneOrigin::Fixed {
+            position: Position::Zone {
+                zone: "vault-beta".into(),
+            },
+            facing: None,
+        },
+        follow_caster: false,
+        tags: vec![ZoneTag::DifficultTerrain],
+        dc: None,
+        remaining_rounds: Some(10),
+        concentration: false,
+        fired: BTreeMap::new(),
+        created_round: 1,
+        side: None,
+        anchored: false,
+        immune: Vec::new(),
+        manual: None,
+        damage_pool_remaining: None,
+        charge_stacks: 0,
+    });
+
+    let zview_a = project_player_view(&PlayerViewInput {
+        state: &zones_a,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let zview_b = project_player_view(&PlayerViewInput {
+        state: &zones_b,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+
+    assert_eq!(
+        serde_json::to_value(&zview_a).unwrap(),
+        serde_json::to_value(&zview_b).unwrap(),
+        "paired ToTM views with hidden ActiveZone origins must be byte-identical"
+    );
+    let hall = zview_a.zones.iter().find(|z| z.id == "hall").unwrap();
+    assert_eq!(hall.active_zones.len(), 1);
+    assert!(
+        hall.active_zones[0].origin.is_none(),
+        "must hide unexplored origin zone ID"
+    );
+    let raw_za = serde_json::to_string(&zview_a).unwrap();
+    assert!(!raw_za.contains("vault-alpha"));
+    assert!(!raw_za.contains("vault-beta"));
+
+    // --- Part B: Closed Grid A/B with hidden Fixed origin (5,1) vs (5,2) ---
+    let mut grid_a = load_paired_grid_state("A", false);
+    let mut grid_b = load_paired_grid_state("B", false);
+    grid_a.zones.push(ActiveZone {
+        id: "grid-aura-a".into(),
+        ability: "spirit-guardians".into(),
+        source: Some("Gilded Gargoyle".into()),
+        cast_level: Some(3),
+        geometry: ZoneGeometry::Area {
+            shape: AreaShape::Sphere,
+            size_ft: 30,
+            width_ft: None,
+        },
+        origin: ZoneOrigin::Fixed {
+            position: Position::Cell { x: 5, y: 1 },
+            facing: None,
+        },
+        follow_caster: false,
+        tags: vec![ZoneTag::DifficultTerrain],
+        dc: None,
+        remaining_rounds: Some(10),
+        concentration: false,
+        fired: BTreeMap::new(),
+        created_round: 1,
+        side: None,
+        anchored: false,
+        immune: Vec::new(),
+        manual: None,
+        damage_pool_remaining: None,
+        charge_stacks: 0,
+    });
+    grid_b.zones.push(ActiveZone {
+        id: "grid-aura-b".into(),
+        ability: "spirit-guardians".into(),
+        source: Some("Shadow Wraith".into()),
+        cast_level: Some(3),
+        geometry: ZoneGeometry::Area {
+            shape: AreaShape::Sphere,
+            size_ft: 30,
+            width_ft: None,
+        },
+        origin: ZoneOrigin::Fixed {
+            position: Position::Cell { x: 5, y: 2 },
+            facing: None,
+        },
+        follow_caster: false,
+        tags: vec![ZoneTag::DifficultTerrain],
+        dc: None,
+        remaining_rounds: Some(10),
+        concentration: false,
+        fired: BTreeMap::new(),
+        created_round: 1,
+        side: None,
+        anchored: false,
+        immune: Vec::new(),
+        manual: None,
+        damage_pool_remaining: None,
+        charge_stacks: 0,
+    });
+
+    let gview_a = project_player_view(&PlayerViewInput {
+        state: &grid_a,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let gview_b = project_player_view(&PlayerViewInput {
+        state: &grid_b,
+        controlled_combatants: controlled_hero,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+
+    assert_eq!(
+        serde_json::to_value(&gview_a).unwrap(),
+        serde_json::to_value(&gview_b).unwrap(),
+        "paired grid views with hidden ActiveZone cell origins must be byte-identical"
+    );
+    let cell_1_1 = gview_a.cells.iter().find(|c| c.x == 1 && c.y == 1).unwrap();
+    assert_eq!(cell_1_1.active_zones.len(), 1);
+    assert!(cell_1_1.active_zones[0].origin.is_none());
+    let raw_ga = serde_json::to_string(&gview_a).unwrap();
+    assert!(!raw_ga.contains("(5,1)"));
+    assert!(!raw_ga.contains("(5,2)"));
+}
+
+/// Round-2 Regression #3 (P1): Events must anonymize unseen attackers (even if
+/// previously identified) and renaming an unrelated unseen combatant must never
+/// alter any public event or projection field.
+#[test]
+fn r2_reg3_events_anonymize_unseen_attacker_and_ignore_unrelated_hidden_names() {
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    // --- Part A: Unseen attacker in darkness ---
+    let mut hit_state = load_hit_shield_state("2024");
+    Arc::make_mut(hit_state.scene.as_mut().unwrap()).zones[1].light = Some(Light::Dark);
+    hit_state.rebuild_caches();
+
+    let attack = MemoryCommand::Attack(default_attack("Source", "Hero", Some("claw")));
+    let cont = match execute_command(
+        &hit_state,
+        None,
+        &attack,
+        &ExecutionContext::with_seed_and_nonce(Some(3), 0x1234),
+    ) {
+        ExecutionOutcome::Pending { continuation, .. } => continuation,
+        other => panic!("expected Pending, got {other:?}"),
+    };
+    let (next_state, settled_events) = match execute_command(
+        &hit_state,
+        Some(&cont),
+        &MemoryCommand::RespondReaction {
+            reaction_id: cont.window.id.clone(),
+            actor: "Hero".into(),
+            choice: ReactionAnswer::Pass,
+        },
+        &ExecutionContext::random(),
+    ) {
+        ExecutionOutcome::Settled {
+            next_state, events, ..
+        } => (next_state, events),
+        other => panic!("expected Settled, got {other:?}"),
+    };
+
+    // Even if Hero previously identified Source, Source is currently unseen in dark beta.
+    let hero_view = project_player_view(&PlayerViewInput {
+        state: &next_state,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: ["Source".to_string()].into_iter().collect(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &settled_events,
+    });
+    assert_eq!(hero_view.combatants.len(), 1, "only Hero visible");
+    let atk_event = hero_view
+        .events
+        .iter()
+        .find(|e| e.kind == "attack")
+        .expect("Hero should still know they were attacked");
+    assert_eq!(atk_event.detail, "an unseen attacker attacks Hero");
+    assert!(
+        !serde_json::to_string(&hero_view)
+            .unwrap()
+            .contains("Source"),
+        "unseen attacker name must not leak into Hero view"
+    );
+
+    // --- Part B: Renaming unrelated unseen Bystander to "magic" ---
+    let mm_state = load_magic_missile_state("2024");
+    let cast = MemoryCommand::Cast(default_cast("Source", "magic-missile", vec!["Hero"]));
+    let cont_mm = match execute_command(&mm_state, None, &cast, &ExecutionContext::seeded(21)) {
+        ExecutionOutcome::Pending { continuation, .. } => continuation,
+        other => panic!("expected Pending, got {other:?}"),
+    };
+    let (mm_settled, mm_events) = match execute_command(
+        &mm_state,
+        Some(&cont_mm),
+        &MemoryCommand::RespondReaction {
+            reaction_id: cont_mm.window.id.clone(),
+            actor: "Hero".into(),
+            choice: ReactionAnswer::Take,
+        },
+        &ExecutionContext::random(),
+    ) {
+        ExecutionOutcome::Settled {
+            next_state, events, ..
+        } => (next_state, events),
+        other => panic!("expected Settled, got {other:?}"),
+    };
+
+    let mut mm_renamed = (*mm_settled).clone();
+    let bys_idx = mm_renamed.find_index("Bystander").unwrap();
+    mm_renamed.combatants[bys_idx].name = "magic".into();
+    mm_renamed.rebuild_caches();
+
+    let view_orig = project_player_view(&PlayerViewInput {
+        state: &mm_settled,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: ["Source".to_string()].into_iter().collect(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &mm_events,
+    });
+    let view_renamed = project_player_view(&PlayerViewInput {
+        state: &mm_renamed,
+        controlled_combatants: controlled_hero,
+        identified_ids: ["Source".to_string()].into_iter().collect(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &mm_events,
+    });
+    assert_eq!(
+        serde_json::to_value(&view_orig).unwrap(),
+        serde_json::to_value(&view_renamed).unwrap(),
+        "renaming unrelated unseen combatant must not alter any public field"
+    );
+    assert!(view_renamed
+        .events
+        .iter()
+        .any(|e| e.kind == "cast" && e.detail == "Source casts magic-missile"));
+}
+
+/// Round-2 Regression #4 (P1): Tremorsense locates a creature behind a closed
+/// door without exposing appearance, conditions, or visual events; opening the
+/// door reveals those differences.
+#[test]
+fn r2_reg4_tremorsense_locates_without_revealing_appearance_conditions_or_visual_events() {
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    let mut grid_1 = load_paired_grid_state("A", false);
+    let hero_idx = grid_1.find_index("Hero").unwrap();
+    Arc::make_mut(&mut grid_1.combatants[hero_idx].creature).senses =
+        Some("tremorsense 60 ft.".into());
+    let enemy_idx = grid_1.find_index("Gilded Gargoyle").unwrap();
+    grid_1.combatants[enemy_idx]
+        .conditions
+        .push(ActiveCondition {
+            condition: "unconscious".into(),
+            source: None,
+            linked: None,
+            duration: None,
+            save_ends: None,
+            ends_on: Vec::new(),
+            created_by: None,
+            cast_level: None,
+            concentration: false,
+            applied_round: 1,
+            charges: None,
+            notes: None,
+        });
+
+    let mut grid_2 = grid_1.clone();
+    Arc::make_mut(&mut grid_2.combatants[enemy_idx].creature).appearance =
+        Some("完全不同的神秘轮廓".into());
+    grid_2.combatants[enemy_idx].conditions.clear();
+
+    let hidden_event = combat_sim::memory::CombatEvent {
+        kind: CombatEventKind::Condition,
+        actor: Some("Gilded Gargoyle".into()),
+        target: Some("Gilded Gargoyle".into()),
+        ability: None,
+        amount: None,
+        temp_hp_absorbed: None,
+        condition: Some("unconscious".into()),
+        condition_added: Some(true),
+        reaction_taken: None,
+        detail: "Gilded Gargoyle gains unconscious".into(),
+        is_public: true,
+        actor_only: false,
+    };
+
+    let view_1 = project_player_view(&PlayerViewInput {
+        state: &grid_1,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: ["secret-warden-a".to_string()].into_iter().collect(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: std::slice::from_ref(&hidden_event),
+    });
+    let view_2 = project_player_view(&PlayerViewInput {
+        state: &grid_2,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: ["secret-warden-a".to_string()].into_iter().collect(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: std::slice::from_ref(&hidden_event),
+    });
+
+    assert_eq!(
+        serde_json::to_value(&view_1).unwrap(),
+        serde_json::to_value(&view_2).unwrap(),
+        "tremorsense-only projection must be identical regardless of hidden appearance/conditions"
+    );
+    let sensed_enemy = view_1
+        .combatants
+        .iter()
+        .find(|c| c.cell == Some([5, 1]))
+        .expect("tremorsense should locate enemy at (5,1)");
+    assert!(sensed_enemy.sensed_only);
+    assert!(sensed_enemy.unidentified);
+    assert_eq!(sensed_enemy.display_name, "Unknown creature (tremorsense)");
+    assert!(sensed_enemy.conditions.is_empty());
+    assert!(
+        view_1.events.is_empty(),
+        "tremorsense must not authorize visual condition events"
+    );
+    assert_eq!(
+        view_1
+            .cells
+            .iter()
+            .find(|c| c.x == 5 && c.y == 1)
+            .unwrap()
+            .knowledge,
+        KnowledgeState::Unexplored
+    );
+
+    // Opening the door grants sight -> appearance and unconscious condition now differ!
+    let mut grid_open_1 = load_paired_grid_state("A", true);
+    let e1 = grid_open_1.find_index("Gilded Gargoyle").unwrap();
+    grid_open_1.combatants[e1].conditions.push(ActiveCondition {
+        condition: "unconscious".into(),
+        source: None,
+        linked: None,
+        duration: None,
+        save_ends: None,
+        ends_on: Vec::new(),
+        created_by: None,
+        cast_level: None,
+        concentration: false,
+        applied_round: 1,
+        charges: None,
+        notes: None,
+    });
+    let mut grid_open_2 = grid_open_1.clone();
+    Arc::make_mut(&mut grid_open_2.combatants[e1].creature).appearance =
+        Some("完全不同的神秘轮廓".into());
+    grid_open_2.combatants[e1].conditions.clear();
+
+    let open_view_1 = project_player_view(&PlayerViewInput {
+        state: &grid_open_1,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let open_view_2 = project_player_view(&PlayerViewInput {
+        state: &grid_open_2,
+        controlled_combatants: controlled_hero,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert_ne!(
+        serde_json::to_value(&open_view_1).unwrap(),
+        serde_json::to_value(&open_view_2).unwrap(),
+        "gaining sight must reveal appearance and conditions"
+    );
+    let seen_enemy = open_view_1
+        .combatants
+        .iter()
+        .find(|c| c.cell == Some([5, 1]))
+        .unwrap();
+    assert!(!seen_enemy.sensed_only);
+    assert_eq!(seen_enemy.display_name, "一座沉默的石像");
+    assert_eq!(seen_enemy.conditions, vec!["unconscious".to_string()]);
+}
+
+/// Round-2 Regression #5 (P1): Player commands cannot self-grant advantage or
+/// disadvantage; legitimate server/rule advantage still rolls 2 dice and triggers
+/// reactions.
+#[test]
+fn r2_reg5_player_command_cannot_grant_self_advantage() {
+    let state = load_hit_shield_state("2024");
+    // Seed 12 rolls 9 on first d20 (9+4=13 < AC 14 miss), 10 on second d20 (10+4=14 hit!).
+    let raw_client_json = r#"{
+        "attacker": "Source",
+        "target": "Hero",
+        "attack": "claw",
+        "adv": true
+    }"#;
+    let parsed: MemoryAttackCommand = serde_json::from_str(raw_client_json).unwrap();
+    let cmd = MemoryCommand::Attack(parsed);
+
+    // Untrusted client JSON `"adv": true` is ignored -> rolls 1 die (9, miss).
+    match execute_command(&state, None, &cmd, &ExecutionContext::seeded(12)) {
+        ExecutionOutcome::Settled {
+            next_state,
+            dice_rolls,
+            ..
+        } => {
+            assert_eq!(dice_rolls.len(), 1, "must not roll advantage die");
+            assert_eq!(dice_rolls[0].value, 9);
+            assert_eq!(hp(&next_state, "Hero"), 40);
+        }
+        other => panic!("expected single-die miss Settled, got {other:?}"),
+    }
+
+    // Trusted server ruling `with_advantage(true)` rolls 2 dice [9, 10] and opens Shield window.
+    match execute_command(
+        &state,
+        None,
+        &cmd,
+        &ExecutionContext::seeded(12).with_advantage(true),
+    ) {
+        ExecutionOutcome::Pending {
+            continuation,
+            notice,
+            ..
+        } => {
+            assert_eq!(continuation.rolls.len(), 2);
+            assert_eq!(continuation.rolls[0].value, 9);
+            assert_eq!(continuation.rolls[1].value, 10);
+            assert_eq!(notice.who, "Hero");
+            assert_eq!(notice.reaction, "Shield");
+        }
+        other => panic!("trusted server advantage must open Shield window, got {other:?}"),
+    }
+}
+
+/// Round-2 Regression #6 (P2): Observing an edge removal while standing at a
+/// visible endpoint records `removed_edges` in `observation_delta`; after
+/// applying the delta and leaving, the removed edge does NOT resurrect.
+#[test]
+fn r2_reg6_observed_edge_removal_does_not_resurrect_after_leaving() {
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    // 1. Observe unlocked hall <-> vault-alpha and commit delta.
+    let zones_open = load_paired_zones_state("A", false);
+    let view_1 = project_player_view(&PlayerViewInput {
+        state: &zones_open,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    let mut mem = PlayerObservationMemory::default();
+    mem.apply(&view_1.observation_delta);
+    assert!(mem
+        .edges
+        .contains_key(&("hall".to_string(), "vault-alpha".to_string())));
+
+    // 2. While Hero is STILL in hall, delete hall <-> vault-alpha and observe.
+    let mut zones_removed = zones_open.clone();
+    Arc::make_mut(zones_removed.scene.as_mut().unwrap())
+        .edges
+        .retain(|e| !(e.a == "hall" && e.b == "vault-alpha"));
+    zones_removed.rebuild_caches();
+
+    let view_2 = project_player_view(&PlayerViewInput {
+        state: &zones_removed,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(
+        view_2.edges.is_empty(),
+        "deleted edge must not appear while observing hall"
+    );
+    assert!(
+        view_2
+            .observation_delta
+            .removed_edges
+            .contains(&("hall".to_string(), "vault-alpha".to_string())),
+        "delta must record observed edge removal"
+    );
+    mem.apply(&view_2.observation_delta);
+    assert!(!mem
+        .edges
+        .contains_key(&("hall".to_string(), "vault-alpha".to_string())));
+
+    // 3. Move Hero to crypt-b -> deleted edge must NOT reappear.
+    let hero_idx = zones_removed.find_index("Hero").unwrap();
+    zones_removed.combatants[hero_idx].set_zone("crypt-b");
+    let view_3 = project_player_view(&PlayerViewInput {
+        state: &zones_removed,
+        controlled_combatants: controlled_hero,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(
+        !view_3
+            .edges
+            .iter()
+            .any(|e| e.a == "hall" && e.b == "vault-alpha"),
+        "observed edge removal must not resurrect after leaving"
+    );
+}
+
+/// Round-2 Regression #7 (P2): `available_actions` enumerates active abilities
+/// from both `actions` and `features`, omits them when resources are exhausted,
+/// and never includes passive abilities.
+#[test]
+fn r2_reg7_available_actions_includes_features_and_filters_resources_and_passives() {
+    let mut state = load_magic_missile_state("2024");
+    let controlled_source: BTreeSet<String> = ["Source".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    let source_idx = state.find_index("Source").unwrap();
+    let passive: Ability = serde_norway::from_str(
+        "id: iron-skin\nname: Iron Skin\nactivation: passive\ntarget: {type: self}\n",
+    )
+    .expect("parse passive ability");
+    Arc::make_mut(&mut state.combatants[source_idx].creature)
+        .features
+        .get_or_insert_with(Vec::new)
+        .push(AbilityEntry::Inline(Box::new(passive)));
+
+    let view_ready = project_player_view(&PlayerViewInput {
+        state: &state,
+        controlled_combatants: controlled_source.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(
+        view_ready
+            .available_actions
+            .iter()
+            .any(|a| a.id == "claw" && a.kind == "attack"),
+        "Source should have claw attack"
+    );
+    assert!(
+        view_ready
+            .available_actions
+            .iter()
+            .any(|a| a.id == "magic-missile" && a.kind == "ability"),
+        "Source should list magic-missile from features: {:?}",
+        view_ready.available_actions
+    );
+    assert!(
+        !view_ready
+            .available_actions
+            .iter()
+            .any(|a| a.id == "iron-skin"),
+        "passive feature must not appear in available_actions"
+    );
+
+    // Exhaust spell-slot-1 -> magic-missile disappears, claw remains.
+    state.combatants[source_idx]
+        .resources
+        .get_mut("spell-slot-1")
+        .unwrap()
+        .current = 0;
+    let view_empty_slots = project_player_view(&PlayerViewInput {
+        state: &state,
+        controlled_combatants: controlled_source,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(view_empty_slots
+        .available_actions
+        .iter()
+        .any(|a| a.id == "claw"));
+    assert!(
+        !view_empty_slots
+            .available_actions
+            .iter()
+            .any(|a| a.id == "magic-missile"),
+        "magic-missile must disappear when spell slots are exhausted"
+    );
+    let _ = Activation::Passive;
+}
+
+/// Round-2 Regression #8 (P2): Damage events report full temp-HP absorption,
+/// partial temp-HP absorption, and normal HP damage, and remain hidden from
+/// unauthorized observers who cannot see the target.
+#[test]
+fn r2_reg8_temp_hp_full_and_partial_damage_absorption_events() {
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+    let attack = MemoryCommand::Attack(default_attack("Source", "Hero", Some("claw")));
+
+    let run_case = |start_temp_hp: i32| {
+        let mut state = load_hit_shield_state("2024");
+        let hero_idx = state.find_index("Hero").unwrap();
+        state.combatants[hero_idx].temp_hp = start_temp_hp;
+        let cont = match execute_command(
+            &state,
+            None,
+            &attack,
+            &ExecutionContext::with_seed_and_nonce(Some(3), 0x1234),
+        ) {
+            ExecutionOutcome::Pending { continuation, .. } => continuation,
+            other => panic!("expected Pending, got {other:?}"),
+        };
+        match execute_command(
+            &state,
+            Some(&cont),
+            &MemoryCommand::RespondReaction {
+                reaction_id: cont.window.id.clone(),
+                actor: "Hero".into(),
+                choice: ReactionAnswer::Pass,
+            },
+            &ExecutionContext::random(),
+        ) {
+            ExecutionOutcome::Settled {
+                next_state,
+                resource_deltas,
+                events,
+                ..
+            } => (next_state, resource_deltas, events),
+            other => panic!("expected Settled, got {other:?}"),
+        }
+    };
+
+    // 1. Full absorption (temp_hp = 8, damage = 3 -> hp_delta = 0, temp_hp_delta = -3).
+    let (next_full, deltas_full, events_full) = run_case(8);
+    let hero_delta_full = deltas_full.iter().find(|d| d.combatant == "Hero").unwrap();
+    assert_eq!(hero_delta_full.hp_delta, 0);
+    assert_eq!(hero_delta_full.temp_hp_delta, -3);
+    let dmg_ev_full = events_full
+        .iter()
+        .find(|e| e.kind == CombatEventKind::Damage && e.target.as_deref() == Some("Hero"))
+        .expect("must emit Damage event even when fully absorbed by temp HP");
+    assert_eq!(dmg_ev_full.amount, Some(3));
+    assert_eq!(dmg_ev_full.temp_hp_absorbed, Some(3));
+    let view_full = project_player_view(&PlayerViewInput {
+        state: &next_full,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &events_full,
+    });
+    assert!(view_full.events.iter().any(
+        |e| e.kind == "damage" && e.detail == "Hero takes 3 damage (absorbed by temporary HP)"
+    ));
+
+    // 2. Partial absorption (temp_hp = 2, damage = 3 -> hp_delta = -1, temp_hp_delta = -2).
+    let (next_part, deltas_part, events_part) = run_case(2);
+    let hero_delta_part = deltas_part.iter().find(|d| d.combatant == "Hero").unwrap();
+    assert_eq!(hero_delta_part.hp_delta, -1);
+    assert_eq!(hero_delta_part.temp_hp_delta, -2);
+    let dmg_ev_part = events_part
+        .iter()
+        .find(|e| e.kind == CombatEventKind::Damage && e.target.as_deref() == Some("Hero"))
+        .expect("must emit Damage event on partial absorption");
+    assert_eq!(dmg_ev_part.amount, Some(3));
+    assert_eq!(dmg_ev_part.temp_hp_absorbed, Some(2));
+    let view_part = project_player_view(&PlayerViewInput {
+        state: &next_part,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &events_part,
+    });
+    assert!(view_part
+        .events
+        .iter()
+        .any(|e| e.kind == "damage"
+            && e.detail == "Hero takes 3 damage (2 absorbed by temporary HP)"));
+
+    // 3. Normal damage (temp_hp = 0, damage = 3 -> hp_delta = -3, temp_hp_delta = 0).
+    let (next_norm, _, events_norm) = run_case(0);
+    let view_norm = project_player_view(&PlayerViewInput {
+        state: &next_norm,
+        controlled_combatants: controlled_hero,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &events_norm,
+    });
+    assert!(view_norm
+        .events
+        .iter()
+        .any(|e| e.kind == "damage" && e.detail == "Hero takes 3 damage"));
+
+    // 4. Unauthorized observer who cannot see Hero must not receive Hero's damage/absorption event.
+    let mut blind_state = (*next_full).clone();
+    Arc::make_mut(blind_state.scene.as_mut().unwrap()).zones[0].light = Some(Light::Dark);
+    blind_state.rebuild_caches();
+    let blind_source_view = project_player_view(&PlayerViewInput {
+        state: &blind_state,
+        controlled_combatants: ["Source".to_string()].into_iter().collect(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &events_full,
+    });
+    assert!(
+        !blind_source_view.events.iter().any(|e| e.kind == "damage"),
+        "observer who cannot see Hero must not see Hero's damage/absorption details"
+    );
+}
+
+#[derive(Serialize, Deserialize)]
+struct SandboxedLifecyclePayload {
+    hit_state: EncounterState,
+    mm_state: EncounterState,
+    negative_control_read_path: Option<String>,
+    negative_control_write_path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SandboxedLifecycleResult {
+    attack_hero_hp: i32,
+    cast_hero_hp: i32,
+    cast_hero_slot: i32,
+    projected_event_count: usize,
+    negative_read_denied: bool,
+    negative_write_denied: bool,
+}
+
+/// Independent-process worker covering Attack, Cast, RespondReaction, and
+/// `project_player_view` after preloading, plus optional negative-control I/O
+/// probes to prove the OS sandbox catches reads and writes.
+#[test]
+#[ignore]
+fn a1b_sandboxed_lifecycle_worker() {
+    use std::io::Read;
+    let mut raw = String::new();
+    std::io::stdin()
+        .read_to_string(&mut raw)
+        .expect("read stdin lifecycle payload");
+    let mut payload: SandboxedLifecyclePayload =
+        serde_json::from_str(&raw).expect("parse lifecycle payload");
+    payload.hit_state.rebuild_caches();
+    payload.mm_state.rebuild_caches();
+
+    // 1. Attack -> Pending -> RespondReaction(Pass) -> Settled
+    let attack = MemoryCommand::Attack(default_attack("Source", "Hero", Some("claw")));
+    let hit_cont = match execute_command(
+        &payload.hit_state,
+        None,
+        &attack,
+        &ExecutionContext::with_seed_and_nonce(Some(3), 0x1234),
+    ) {
+        ExecutionOutcome::Pending { continuation, .. } => continuation,
+        other => panic!("worker attack expected Pending, got {other:?}"),
+    };
+    let attack_hero_hp = match execute_command(
+        &payload.hit_state,
+        Some(&hit_cont),
+        &MemoryCommand::RespondReaction {
+            reaction_id: hit_cont.window.id.clone(),
+            actor: "Hero".into(),
+            choice: ReactionAnswer::Pass,
+        },
+        &ExecutionContext::random(),
+    ) {
+        ExecutionOutcome::Settled { next_state, .. } => hp(&next_state, "Hero"),
+        other => panic!("worker attack resume expected Settled, got {other:?}"),
+    };
+
+    // 2. Cast -> Pending -> RespondReaction(Take) -> Settled -> project_player_view
+    let cast = MemoryCommand::Cast(default_cast("Source", "magic-missile", vec!["Hero"]));
+    let mm_cont = match execute_command(
+        &payload.mm_state,
+        None,
+        &cast,
+        &ExecutionContext::seeded(21),
+    ) {
+        ExecutionOutcome::Pending { continuation, .. } => continuation,
+        other => panic!("worker cast expected Pending, got {other:?}"),
+    };
+    let (cast_next, cast_events) = match execute_command(
+        &payload.mm_state,
+        Some(&mm_cont),
+        &MemoryCommand::RespondReaction {
+            reaction_id: mm_cont.window.id.clone(),
+            actor: "Hero".into(),
+            choice: ReactionAnswer::Take,
+        },
+        &ExecutionContext::random(),
+    ) {
+        ExecutionOutcome::Settled {
+            next_state, events, ..
+        } => (next_state, events),
+        other => panic!("worker cast resume expected Settled, got {other:?}"),
+    };
+    let empty_mem = PlayerObservationMemory::default();
+    let proj = project_player_view(&PlayerViewInput {
+        state: &cast_next,
+        controlled_combatants: ["Hero".to_string()].into_iter().collect(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &cast_events,
+    });
+
+    // 3. Optional negative control probes (must be blocked by OS sandbox).
+    let negative_read_denied = payload
+        .negative_control_read_path
+        .as_ref()
+        .is_some_and(|p| {
+            matches!(
+                std::fs::read_to_string(p),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+            )
+        });
+    let negative_write_denied = payload
+        .negative_control_write_path
+        .as_ref()
+        .is_some_and(|p| {
+            matches!(
+                std::fs::write(p, "probe"),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+            )
+        });
+
+    let res = SandboxedLifecycleResult {
+        attack_hero_hp,
+        cast_hero_hp: hp(&cast_next, "Hero"),
+        cast_hero_slot: slot(&cast_next, "Hero"),
+        projected_event_count: proj.events.len(),
+        negative_read_denied,
+        negative_write_denied,
+    };
+    println!(
+        "__WEBDND_SANDBOX_RESULT__:{}",
+        serde_json::to_string(&res).unwrap()
+    );
+}
+
+/// Round-2 Regression #9 (P2): Runs Attack, Cast, RespondReaction, and
+/// `project_player_view` inside an OS-sandboxed independent subprocess (denying
+/// all file writes and denying reads to `rules/` and a sentinel directory), plus
+/// a negative control proving the sandbox genuinely catches file reads & writes.
+#[test]
+fn r2_reg9_sandboxed_independent_subprocess_full_lifecycle_and_negative_control() {
+    let hit_state = load_hit_shield_state("2024");
+    let mm_state = load_magic_missile_state("2024");
+
+    let sandbox_dir =
+        std::env::temp_dir().join(format!("webdnd-phase1b-sandbox-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+    std::fs::create_dir_all(&sandbox_dir).expect("create sandbox dir");
+    let sentinel_file = sandbox_dir.join("sentinel.txt");
+    std::fs::write(&sentinel_file, "forbidden-sentinel").expect("write sentinel");
+    let write_probe_file = sandbox_dir.join("probe-write.txt");
+
+    let rules_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../rules/combat")
+        .canonicalize()
+        .expect("canonicalize rules dir");
+    let sandbox_dir_canon = sandbox_dir
+        .canonicalize()
+        .expect("canonicalize sandbox dir");
+
+    let run_worker = |neg_read: Option<String>,
+                      neg_write: Option<String>|
+     -> SandboxedLifecycleResult {
+        let payload = SandboxedLifecyclePayload {
+            hit_state: hit_state.clone(),
+            mm_state: mm_state.clone(),
+            negative_control_read_path: neg_read,
+            negative_control_write_path: neg_write,
+        };
+        let payload_json = serde_json::to_string(&payload).unwrap();
+        let exe = std::env::current_exe().expect("current test exe");
+
+        let mut cmd = if cfg!(target_os = "macos") {
+            let profile = format!(
+                    "(version 1)(allow default)(deny file-write*)(deny file-read* (subpath \"{}\") (subpath \"{}\"))",
+                    rules_dir.display(),
+                    sandbox_dir_canon.display()
+                );
+            let mut c = Command::new("/usr/bin/sandbox-exec");
+            c.arg("-p").arg(profile).arg(&exe);
+            c
+        } else {
+            Command::new(&exe)
+        };
+
+        let mut child = cmd
+            .args([
+                "--exact",
+                "a1b_sandboxed_lifecycle_worker",
+                "--ignored",
+                "--nocapture",
+            ])
+            .current_dir(&sandbox_dir_canon)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn sandboxed lifecycle worker");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(payload_json.as_bytes())
+            .expect("write lifecycle payload");
+        let output = child.wait_with_output().expect("wait for lifecycle worker");
+        assert!(
+            output.status.success(),
+            "sandboxed worker failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("__WEBDND_SANDBOX_RESULT__:"))
+            .unwrap_or_else(|| panic!("missing sandbox result marker:\n{stdout}"));
+        serde_json::from_str(line).expect("parse sandbox result")
+    };
+
+    // 1. Positive test: full Attack + Cast + RespondReaction + projection runs cleanly under sandbox.
+    let clean = run_worker(None, None);
+    assert_eq!(clean.attack_hero_hp, 37);
+    assert_eq!(clean.cast_hero_hp, 40);
+    assert_eq!(clean.cast_hero_slot, 1);
+    assert!(clean.projected_event_count >= 2);
+
+    // 2. Negative control: attempting a file read or write under the SAME sandbox is caught.
+    if cfg!(target_os = "macos") {
+        let neg = run_worker(
+            Some(sentinel_file.canonicalize().unwrap().display().to_string()),
+            Some(
+                sandbox_dir_canon
+                    .join("probe-write.txt")
+                    .display()
+                    .to_string(),
+            ),
+        );
+        assert!(
+            neg.negative_read_denied,
+            "negative control must prove sandbox blocks forbidden file reads"
+        );
+        assert!(
+            neg.negative_write_denied,
+            "negative control must prove sandbox blocks file writes"
+        );
+        assert!(!write_probe_file.exists());
+    }
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
