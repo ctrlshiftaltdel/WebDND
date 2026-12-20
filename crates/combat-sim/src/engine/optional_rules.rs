@@ -5,8 +5,7 @@
 
 use super::*;
 use crate::content::schema::{
-    FlankingMode, FlankingRule, MassiveDamageEffect, MassiveDamageEntry, MassiveDamageRule,
-    MoraleRule,
+    FlankingMode, FlankingRule, MassiveDamageEffect, MassiveDamageRule, MoraleRule,
 };
 
 // ---------------------------------------------------------------------------
@@ -160,49 +159,8 @@ pub(super) fn flanking_forecast(
 }
 
 // ---------------------------------------------------------------------------
-// Massive Damage (System Shock d10 table)
+// Massive Damage (data-driven shock table)
 // ---------------------------------------------------------------------------
-
-fn default_massive_damage_table() -> Vec<MassiveDamageEntry> {
-    vec![
-        MassiveDamageEntry {
-            min: 1,
-            max: 1,
-            effect: MassiveDamageEffect::DropToZero,
-            condition: None,
-            note: "Drop to 0 HP".to_string(),
-        },
-        MassiveDamageEntry {
-            min: 2,
-            max: 3,
-            effect: MassiveDamageEffect::DropToZeroStable,
-            condition: None,
-            note: "Drop to 0 HP and stable".to_string(),
-        },
-        MassiveDamageEntry {
-            min: 4,
-            max: 5,
-            effect: MassiveDamageEffect::StunnedUntilEndOfNextTurn,
-            condition: Some("incapacitated".to_string()),
-            note: "Incapacitated by system shock until end of next turn".to_string(),
-        },
-        MassiveDamageEntry {
-            min: 6,
-            max: 7,
-            effect: MassiveDamageEffect::NoReactionsAndDisadvantage,
-            condition: Some("system-shock-shaken".to_string()),
-            note: "No reactions; disadvantage on attacks and ability checks until end of next turn"
-                .to_string(),
-        },
-        MassiveDamageEntry {
-            min: 8,
-            max: 10,
-            effect: MassiveDamageEffect::NoReactions,
-            condition: Some("system-shock-reeling".to_string()),
-            note: "No reactions until end of next turn".to_string(),
-        },
-    ]
-}
 
 fn massive_damage_rule(state: &EncounterState) -> MassiveDamageRule {
     state
@@ -214,7 +172,7 @@ fn massive_damage_rule(state: &EncounterState) -> MassiveDamageRule {
         .unwrap_or_default()
 }
 
-/// Evaluates the DMG Massive Damage optional rule after a single damage
+/// Evaluates the data-driven Massive Damage optional rule after a single damage
 /// instance leaves `target` alive (`hp > 0`).
 pub(super) fn check_massive_damage(
     state: &mut EncounterState,
@@ -266,19 +224,28 @@ pub(super) fn check_massive_damage(
         return;
     }
 
+    let Some(table) = rule.table.as_deref().filter(|entries| !entries.is_empty()) else {
+        if log.enabled() {
+            log.log(format_args!(
+                "[MASSIVE DAMAGE] {name} failed save, but no massive_damage.table is configured in rules.optional_rules (skipping shock effect)"
+            ));
+        }
+        return;
+    };
+
     let shock_roll = rng.roll_die(10);
-    let table = rule.table.unwrap_or_else(default_massive_damage_table);
-    let entry = table
+    let Some(entry) = table
         .iter()
         .find(|e| shock_roll >= e.min && shock_roll <= e.max)
         .cloned()
-        .unwrap_or(MassiveDamageEntry {
-            min: 8,
-            max: 10,
-            effect: MassiveDamageEffect::NoReactions,
-            condition: Some("system-shock-reeling".to_string()),
-            note: "No reactions until end of next turn".to_string(),
-        });
+    else {
+        if log.enabled() {
+            log.log(format_args!(
+                "[MASSIVE DAMAGE] {name} shock d10={shock_roll}: no matching entry in configured massive_damage.table"
+            ));
+        }
+        return;
+    };
 
     if log.enabled() {
         log.log(format_args!(

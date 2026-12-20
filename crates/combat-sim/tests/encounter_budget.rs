@@ -5,7 +5,9 @@
 //! SRD 5.2.1 content and do not embed DMG encounter budget tables. These tests
 //! verify both that default libraries fail closed when `encounter_budget` is
 //! absent and that the generic `combat_sim::budget` engine works across both
-//! `thresholds` and `budgets` modes using original synthetic test fixtures.
+//! `thresholds` and `budgets` modes using genuinely original synthetic test
+//! fixtures (distinct synthetic CR->XP curve, multiplier ladder, brackets, and
+//! party-size thresholds).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,46 +42,26 @@ fn load_edition(edition: &str) -> ContentRegistry {
         .unwrap_or_else(|err| panic!("load {edition} ruleset: {err:#}"))
 }
 
+/// Original synthetic CR->XP lookup (linear 100*CR for integer CR 1..=30,
+/// plus simple fractional values 5/15/30/60).
 fn synthetic_cr_xp() -> BTreeMap<String, u32> {
-    BTreeMap::from([
-        ("0".into(), 10),
-        ("1/8".into(), 25),
-        ("1/4".into(), 50),
-        ("1/2".into(), 100),
-        ("1".into(), 200),
-        ("2".into(), 450),
-        ("3".into(), 700),
-        ("4".into(), 1100),
-        ("5".into(), 1800),
-        ("6".into(), 2300),
-        ("7".into(), 2900),
-        ("8".into(), 3900),
-        ("9".into(), 5000),
-        ("10".into(), 5900),
-        ("11".into(), 7200),
-        ("12".into(), 8400),
-        ("13".into(), 10000),
-        ("14".into(), 11500),
-        ("15".into(), 13000),
-        ("16".into(), 15000),
-        ("17".into(), 18000),
-        ("18".into(), 20000),
-        ("19".into(), 22000),
-        ("20".into(), 25000),
-        ("21".into(), 33000),
-        ("22".into(), 41000),
-        ("23".into(), 50000),
-        ("24".into(), 62000),
-        ("25".into(), 75000),
-        ("26".into(), 90000),
-        ("27".into(), 105000),
-        ("28".into(), 120000),
-        ("29".into(), 135000),
-        ("30".into(), 155000),
-    ])
+    let mut map = BTreeMap::from([
+        ("0".into(), 5),
+        ("1/8".into(), 15),
+        ("1/4".into(), 30),
+        ("1/2".into(), 60),
+    ]);
+    for cr in 1u32..=30 {
+        map.insert(cr.to_string(), cr * 100);
+    }
+    map
 }
 
-/// Original synthetic thresholds table (linear per-level progression: 100/200/300/400 * level).
+/// Original synthetic thresholds table:
+/// - Linear per-character XP: 100/200/300/400 * level
+/// - Original 6-step multiplier ladder: [0.75, 1.0, 1.25, 1.75, 2.25, 3.0]
+/// - Original 5 monster-count brackets: 1, 2-3, 4-7, 8-12, 13+
+/// - Original party-size shift thresholds: small <= 3, large >= 7
 fn synthetic_thresholds_rules() -> EncounterBudgetRules {
     let mut per_character_xp = BTreeMap::new();
     for lvl in 1u32..=20 {
@@ -119,7 +101,7 @@ fn synthetic_thresholds_rules() -> EncounterBudgetRules {
         above_last_label: None,
         per_character_xp,
         multipliers: Some(EncounterMultiplierRules {
-            steps: vec![0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0],
+            steps: vec![0.75, 1.0, 1.25, 1.75, 2.25, 3.0],
             brackets: vec![
                 EncounterMultiplierBracket {
                     min_monsters: 1,
@@ -128,32 +110,27 @@ fn synthetic_thresholds_rules() -> EncounterBudgetRules {
                 },
                 EncounterMultiplierBracket {
                     min_monsters: 2,
-                    max_monsters: Some(2),
+                    max_monsters: Some(3),
                     step: 2,
                 },
                 EncounterMultiplierBracket {
-                    min_monsters: 3,
-                    max_monsters: Some(6),
+                    min_monsters: 4,
+                    max_monsters: Some(7),
                     step: 3,
                 },
                 EncounterMultiplierBracket {
-                    min_monsters: 7,
-                    max_monsters: Some(10),
+                    min_monsters: 8,
+                    max_monsters: Some(12),
                     step: 4,
                 },
                 EncounterMultiplierBracket {
-                    min_monsters: 11,
-                    max_monsters: Some(14),
+                    min_monsters: 13,
+                    max_monsters: None,
                     step: 5,
                 },
-                EncounterMultiplierBracket {
-                    min_monsters: 15,
-                    max_monsters: None,
-                    step: 6,
-                },
             ],
-            small_party_max: Some(2),
-            large_party_min: Some(6),
+            small_party_max: Some(3),
+            large_party_min: Some(7),
         }),
         cr_xp: synthetic_cr_xp(),
     }
@@ -272,18 +249,17 @@ fn thresholds_mode_multiplier_brackets_party_size_shifts_and_ratings() {
     assert_eq!(rules.per_character_xp.len(), 20);
     assert_eq!(rules.cr_xp.len(), 34);
 
-    // Normal party (4 PCs): verify all 6 monster-count brackets.
+    // Normal party (4 PCs): verify all 5 synthetic monster-count brackets.
     for (count, expected_mult) in [
         (1u32, 1.0),
-        (2, 1.5),
-        (3, 2.0),
-        (6, 2.0),
-        (7, 2.5),
-        (10, 2.5),
-        (11, 3.0),
-        (14, 3.0),
-        (15, 4.0),
-        (20, 4.0),
+        (2, 1.25),
+        (3, 1.25),
+        (4, 1.75),
+        (7, 1.75),
+        (8, 2.25),
+        (12, 2.25),
+        (13, 3.0),
+        (18, 3.0),
     ] {
         let report = evaluate_budget(
             &reg,
@@ -308,26 +284,25 @@ fn thresholds_mode_multiplier_brackets_party_size_shifts_and_ratings() {
         );
         assert_eq!(mult.party_size_shift, PartySizeShift::None);
         assert!(!mult.capped);
-        assert_eq!(report.raw_xp, u64::from(count) * 200);
+        assert_eq!(report.raw_xp, u64::from(count) * 100);
         assert_eq!(
             report.adjusted_xp,
             ((report.raw_xp as f64) * expected_mult).round() as u64
         );
     }
 
-    // Small party (< 3 PCs): shifts up one step, capped at 4.0.
+    // Small party (<= 3 PCs): shifts up one step, capped at 3.0.
     for (count, expected_base, expected_eff, expected_capped) in [
-        (1u32, 1.0, 1.5, false),
-        (2, 1.5, 2.0, false),
-        (3, 2.0, 2.5, false),
-        (7, 2.5, 3.0, false),
-        (11, 3.0, 4.0, false),
-        (15, 4.0, 4.0, true),
+        (1u32, 1.0, 1.25, false),
+        (2, 1.25, 1.75, false),
+        (4, 1.75, 2.25, false),
+        (8, 2.25, 3.0, false),
+        (13, 3.0, 3.0, true),
     ] {
         let report = evaluate_budget(
             &reg,
             &BudgetRequest {
-                party_levels: vec![5, 5],
+                party_levels: vec![5, 5, 5],
                 monsters: vec![],
                 crs: vec![CrSpec {
                     cr: "1".into(),
@@ -346,19 +321,18 @@ fn thresholds_mode_multiplier_brackets_party_size_shifts_and_ratings() {
         assert_eq!(mult.capped, expected_capped);
     }
 
-    // Large party (>= 6 PCs): shifts down one step, floored at 0.5 for 1 monster.
+    // Large party (>= 7 PCs): shifts down one step, floored at 0.75 for 1 monster.
     for (count, expected_base, expected_eff) in [
-        (1u32, 1.0, 0.5),
-        (2, 1.5, 1.0),
-        (3, 2.0, 1.5),
-        (7, 2.5, 2.0),
-        (11, 3.0, 2.5),
-        (15, 4.0, 3.0),
+        (1u32, 1.0, 0.75),
+        (2, 1.25, 1.0),
+        (4, 1.75, 1.25),
+        (8, 2.25, 1.75),
+        (13, 3.0, 2.25),
     ] {
         let report = evaluate_budget(
             &reg,
             &BudgetRequest {
-                party_levels: vec![5, 5, 5, 5, 5, 5],
+                party_levels: vec![5, 5, 5, 5, 5, 5, 5],
                 monsters: vec![],
                 crs: vec![CrSpec {
                     cr: "1".into(),
@@ -378,17 +352,14 @@ fn thresholds_mode_multiplier_brackets_party_size_shifts_and_ratings() {
     }
 
     // All 5 difficulty ratings for a 4x L1 synthetic party (Easy=400, Med=800, Hard=1200, Deadly=1600).
-    for (cr, count, expected_diff) in [
-        ("1", 1, "Trivial"), // 200 * 1.0 = 200 < 400
-        ("2", 1, "Easy"),    // 450 * 1.0 = 450 >= 400
-        ("2", 2, "Medium"), // 900 * 1.5 = 1350 -> wait: 2x CR1 = 400*1.5=600 (Easy); 3x CR1 = 600*2=1200 (Hard)
-        ("4", 1, "Medium"), // 1100 * 1.0 = 1100 >= 800, < 1200
-        ("1", 3, "Hard"),   // 600 * 2.0 = 1200 >= 1200, < 1600
-        ("5", 1, "Deadly"), // 1800 * 1.0 = 1800 >= 1600
+    for (cr, count, expected_adjusted, expected_diff) in [
+        ("2", 1, 200u64, "Trivial"), // 200 * 1.0 = 200 < 400
+        ("2", 2, 500, "Easy"),       // 400 * 1.25 = 500 >= 400, < 800
+        ("8", 1, 800, "Medium"),     // 800 * 1.0 = 800 >= 800, < 1200
+        ("2", 4, 1400, "Hard"),      // 800 * 1.75 = 1400 >= 1200, < 1600
+        ("4", 3, 1500, "Hard"),      // 1200 * 1.25 = 1500 >= 1200, < 1600
+        ("16", 1, 1600, "Deadly"),   // 1600 * 1.0 = 1600 >= 1600
     ] {
-        if cr == "2" && count == 2 {
-            continue;
-        }
         let report = evaluate_budget(
             &reg,
             &BudgetRequest {
@@ -402,21 +373,25 @@ fn thresholds_mode_multiplier_brackets_party_size_shifts_and_ratings() {
         )
         .expect("evaluate difficulty");
         assert_eq!(
+            report.adjusted_xp, expected_adjusted,
+            "CR {cr} x{count} adjusted_xp"
+        );
+        assert_eq!(
             report.difficulty, expected_diff,
             "CR {cr} x{count} (adjusted={})",
             report.adjusted_xp
         );
     }
 
-    // Mixed-level party sum check: L1 (100/200/300/400) + L5 (500/1000/1500/2000) + L10 (1000/2000/3000/4000).
+    // Mixed-level party sum check (4 PCs, levels 1+4+5+6=16 -> 1600/3200/4800/6400).
     let mixed = evaluate_budget(
         &reg,
         &BudgetRequest {
-            party_levels: vec![1, 5, 10],
+            party_levels: vec![1, 4, 5, 6],
             monsters: vec![],
             crs: vec![CrSpec {
-                cr: "8".into(),
-                count: 1,
+                cr: "20".into(),
+                count: 2,
             }],
         },
     )
@@ -426,7 +401,8 @@ fn thresholds_mode_multiplier_brackets_party_size_shifts_and_ratings() {
     assert_eq!(tier_map["medium"], 3200);
     assert_eq!(tier_map["hard"], 4800);
     assert_eq!(tier_map["deadly"], 6400);
-    assert_eq!(mixed.difficulty, "Medium"); // 3900 >= 3200, < 4800
+    assert_eq!(mixed.adjusted_xp, 5000); // 4000 * 1.25
+    assert_eq!(mixed.difficulty, "Hard"); // 5000 >= 4800, < 6400
 }
 
 #[test]
@@ -447,11 +423,11 @@ fn budgets_mode_direct_sum_no_multiplier_and_headroom() {
     assert_eq!(rules.cr_xp.len(), 34);
 
     // 4x L5 synthetic party: Low=2000, Moderate=3000, High=4400.
-    // Even with 15 monsters or party of 2/6, multiplier stays None and adjusted_xp == raw_xp.
+    // Even with 15 monsters or party of 2/7, multiplier stays None and adjusted_xp == raw_xp.
     for (party, count, expected_raw) in [
-        (vec![5, 5], 15u32, 1500u64),
-        (vec![5, 5, 5, 5], 15, 1500),
-        (vec![5, 5, 5, 5, 5, 5], 15, 1500),
+        (vec![5, 5], 15u32, 900u64),
+        (vec![5, 5, 5, 5], 15, 900),
+        (vec![5, 5, 5, 5, 5, 5, 5], 15, 900),
     ] {
         let report = evaluate_budget(
             &reg,
@@ -474,7 +450,7 @@ fn budgets_mode_direct_sum_no_multiplier_and_headroom() {
     for (crs, expected_xp, expected_diff, expected_remaining) in [
         (
             vec![CrSpec {
-                cr: "5".into(),
+                cr: "18".into(),
                 count: 1,
             }],
             1800u64,
@@ -483,7 +459,7 @@ fn budgets_mode_direct_sum_no_multiplier_and_headroom() {
         ),
         (
             vec![CrSpec {
-                cr: "1".into(),
+                cr: "2".into(),
                 count: 10,
             }],
             2000,
@@ -492,7 +468,7 @@ fn budgets_mode_direct_sum_no_multiplier_and_headroom() {
         ),
         (
             vec![CrSpec {
-                cr: "6".into(),
+                cr: "23".into(),
                 count: 1,
             }],
             2300,
@@ -502,11 +478,11 @@ fn budgets_mode_direct_sum_no_multiplier_and_headroom() {
         (
             vec![
                 CrSpec {
-                    cr: "3".into(),
+                    cr: "10".into(),
                     count: 2,
                 },
                 CrSpec {
-                    cr: "5".into(),
+                    cr: "12".into(),
                     count: 1,
                 },
             ],
@@ -517,11 +493,11 @@ fn budgets_mode_direct_sum_no_multiplier_and_headroom() {
         (
             vec![
                 CrSpec {
-                    cr: "5".into(),
+                    cr: "20".into(),
                     count: 2,
                 },
                 CrSpec {
-                    cr: "6".into(),
+                    cr: "19".into(),
                     count: 1,
                 },
             ],
@@ -544,7 +520,8 @@ fn budgets_mode_direct_sum_no_multiplier_and_headroom() {
         assert_eq!(report.remaining_budget, Some(expected_remaining));
     }
 
-    // Verify rendered text includes headroom details with real SRD monsters.
+    // Verify rendered text includes headroom details with real SRD monsters
+    // (SRD troll = 1800 XP, SRD mage = 2300 XP -> 5900 XP total).
     let over = evaluate_budget(
         &reg,
         &BudgetRequest {
@@ -574,7 +551,8 @@ fn handcrafted_srd_pack_and_cr_fallback_resolution() {
     for edition in ["2014", "2024"] {
         let reg = load_edition_with_synthetic_budget(edition);
 
-        // Handcrafted high-CR bosses + SRD pack creatures resolve cleanly.
+        // Handcrafted high-CR bosses + SRD pack creatures resolve from SRD creature XP,
+        // while explicit `--cr` uses the synthetic `cr_xp` table.
         let report = evaluate_budget(
             &reg,
             &BudgetRequest {
@@ -601,10 +579,10 @@ fn handcrafted_srd_pack_and_cr_fallback_resolution() {
         assert_eq!(report.monsters[0].unit_xp, 18000);
         assert_eq!(report.monsters[0].xp_source, XpSource::CreatureXp);
         assert_eq!(report.monsters[1].unit_xp, 50);
-        assert_eq!(report.monsters[2].unit_xp, 50);
+        assert_eq!(report.monsters[2].unit_xp, 30);
         assert_eq!(report.monsters[2].xp_source, XpSource::ExplicitCrTable);
         assert_eq!(report.total_monsters, 4);
-        assert_eq!(report.raw_xp, 18150);
+        assert_eq!(report.raw_xp, 18130);
     }
 
     // Creature with only `cr` (and `xp: None`) falls back to rules.encounter_budget.cr_xp (DEC-C6).
@@ -632,9 +610,9 @@ fn handcrafted_srd_pack_and_cr_fallback_resolution() {
         },
     )
     .expect("cr-only fallback should succeed");
-    assert_eq!(report.monsters[0].unit_xp, 1800);
+    assert_eq!(report.monsters[0].unit_xp, 500);
     assert_eq!(report.monsters[0].xp_source, XpSource::CreatureCrTable);
-    assert_eq!(report.raw_xp, 3600);
+    assert_eq!(report.raw_xp, 1000);
 
     // Creature with neither `xp` nor `cr` errors clearly.
     let no_meta: Creature = serde_json::from_value(serde_json::json!({
@@ -779,7 +757,7 @@ fn cli_budget_text_json_combined_readonly_and_errors_with_synthetic_overlay() {
     let ov14_str = overlay_14.to_string_lossy().into_owned();
     let ov24_str = overlay_24.to_string_lossy().into_owned();
 
-    // 1. Thresholds text output with --monsters
+    // 1. Thresholds text output with --monsters (3 monsters -> synthetic x1.25)
     let out_2014 = run_cli(
         &[
             "--rules",
@@ -811,15 +789,28 @@ fn cli_budget_text_json_combined_readonly_and_errors_with_synthetic_overlay() {
         "{text_2014}"
     );
     assert!(text_2014.contains("Raw XP: 5900 XP"), "{text_2014}");
-    assert!(text_2014.contains("Multiplier: x2.0"), "{text_2014}");
-    assert!(text_2014.contains("Adjusted XP: 11800 XP"), "{text_2014}");
-    assert!(text_2014.contains("Difficulty: Deadly"), "{text_2014}");
+    assert!(
+        text_2014.contains("Multiplier: x1.2 (base x1.2, 3 monster(s))"),
+        "{text_2014}"
+    );
+    assert!(text_2014.contains("Adjusted XP: 7375 XP"), "{text_2014}");
+    assert!(text_2014.contains("Difficulty: Hard"), "{text_2014}");
 
     // 2. Budgets JSON output with --cr standalone
     let out_2024_json = run_cli(
         &[
-            "--rules", "2024", "--lib", &lib_str, "--lib", &ov24_str, "budget", "--party",
-            "5,5,5,5", "--cr", "3:2,5:1", "--json",
+            "--rules",
+            "2024",
+            "--lib",
+            &lib_str,
+            "--lib",
+            &ov24_str,
+            "budget",
+            "--party",
+            "5,5,5,5",
+            "--cr",
+            "10:2,12:1",
+            "--json",
         ],
         None,
     );
@@ -867,9 +858,9 @@ fn cli_budget_text_json_combined_readonly_and_errors_with_synthetic_overlay() {
     );
     let combined: BudgetReport =
         serde_json::from_slice(&out_combined.stdout).expect("valid combined json");
-    assert_eq!(combined.raw_xp, 21600); // 18000 + 2*1800
+    assert_eq!(combined.raw_xp, 19000); // 18000 (SRD dragon) + 2*500 (synthetic CR 5)
     assert_eq!(combined.difficulty, "Above High"); // 4*17*220 = 14960
-    assert_eq!(combined.remaining_budget, Some(-6640));
+    assert_eq!(combined.remaining_budget, Some(-4040));
 
     // Auto-discovery from repo root without `--lib` resolves `rules/combat` (verified via `content check`).
     let autodiscover = run_cli(&["--rules", "2024", "content", "check"], Some(&repo_root()));

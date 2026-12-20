@@ -1,13 +1,13 @@
 //! Phase H3 Optional Rules & Hardness Engine Wiring integration tests:
 //! - `combat/options.yaml` sidecar auto-read & CLI overrides (`hardness` -> ToTM, optional rules)
 //! - Flanking (Grid only; default +2 flat bonus, configurable `advantage`, ToTM note)
-//! - Massive Damage (System Shock CON DC 15 save + d10 table; instant-death overflow first)
+//! - Massive Damage (CON save + data-driven synthetic d10 table; instant-death overflow first)
 //! - Hybrid Morale (regular NPCs auto `morale-broken` -> AI retreat; Bosses `[MORALE]` DM advisory only; PCs/immune skipped)
-//! - Spell Points (DMG point costs, 6th-9th 1/long-rest gate, Pact Magic / Mystic Arcanum separation)
+//! - Spell Points (data-driven synthetic point costs, 6th-9th 1/long-rest gate, Pact Magic separation)
 //!
-//! All fixtures are synthetic: no copyrighted book text, no save contents.
+//! All fixtures are synthetic: no copyrighted book text, no DMG tables, no save contents.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,10 +15,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use combat_sim::ai::{Ai, AiStrategy, BehaviourRole};
 use combat_sim::content::schema::{
-    Ability, ConditionDef, Creature, Encounter, FlankingMode, FlankingRule, OptionalRulesConfig,
-    Rules, Scene, SceneMode,
+    Ability, ConditionDef, Creature, Encounter, FlankingMode, FlankingRule, MassiveDamageEffect,
+    MassiveDamageEntry, MassiveDamageRule, OptionalRulesConfig, Rules, Scene, SceneMode,
+    SpellPointsRule,
 };
-use combat_sim::content::{ContentRegistry, ContentSource};
+use combat_sim::content::{ContentRegistry, ContentSource, ContentSources};
 use combat_sim::dice::DiceRng;
 use combat_sim::engine;
 use combat_sim::state::{
@@ -98,11 +99,62 @@ fn insert_creature(registry: &mut ContentRegistry, value: Value) {
     registry.creatures.insert(c.id.clone(), c, source());
 }
 
+fn synthetic_optional_rules() -> OptionalRulesConfig {
+    OptionalRulesConfig {
+        massive_damage: Some(MassiveDamageRule {
+            table: Some(vec![
+                MassiveDamageEntry {
+                    min: 1,
+                    max: 1,
+                    effect: MassiveDamageEffect::DropToZero,
+                    condition: None,
+                    note: "synthetic: drops to 0 HP".to_string(),
+                },
+                MassiveDamageEntry {
+                    min: 2,
+                    max: 3,
+                    effect: MassiveDamageEffect::DropToZeroStable,
+                    condition: None,
+                    note: "synthetic: drops to 0 HP (stable)".to_string(),
+                },
+                MassiveDamageEntry {
+                    min: 4,
+                    max: 5,
+                    effect: MassiveDamageEffect::StunnedUntilEndOfNextTurn,
+                    condition: Some("stunned".to_string()),
+                    note: "synthetic: stunned until end of next turn".to_string(),
+                },
+                MassiveDamageEntry {
+                    min: 6,
+                    max: 7,
+                    effect: MassiveDamageEffect::NoReactionsAndDisadvantage,
+                    condition: Some("system-shock-shaken".to_string()),
+                    note: "synthetic: shaken".to_string(),
+                },
+                MassiveDamageEntry {
+                    min: 8,
+                    max: 10,
+                    effect: MassiveDamageEffect::NoReactions,
+                    condition: Some("system-shock-reeling".to_string()),
+                    note: "synthetic: reeling".to_string(),
+                },
+            ]),
+            ..MassiveDamageRule::default()
+        }),
+        spell_points: Some(SpellPointsRule {
+            cost_by_level: Some(BTreeMap::from([(1, 1), (2, 2), (3, 4), (6, 8)])),
+            max_single_cast_per_level_6_to_9: Some(1),
+            points_by_caster_level: None,
+        }),
+        ..OptionalRulesConfig::default()
+    }
+}
+
 fn base_registry(grid: bool) -> ContentRegistry {
     let mut registry = ContentRegistry {
         ruleset: "2024".to_string(),
         rules: Rules {
-            optional_rules: Some(OptionalRulesConfig::default()),
+            optional_rules: Some(synthetic_optional_rules()),
             ..Rules::default()
         },
         ..ContentRegistry::default()
@@ -285,7 +337,7 @@ fn base_registry(grid: bool) -> ContentRegistry {
             "ac": 12, "hp": 60, "speed": {"walk": 30}, "init_bonus": 4, "prof": 4,
             "abilities": {"str": 8, "dex": 12, "con": 14, "int": 18, "wis": 10, "cha": 10},
             "resources": {
-                "spell-points": {"max": 73, "recharge": "long"},
+                "spell-points": {"max": 50, "recharge": "long"},
                 "spell-points-high-6": {"max": 1, "recharge": "long"},
                 "pact-slot": {"max": 2, "recharge": "short"}
             },
@@ -694,7 +746,7 @@ fn morale_leader_down_and_half_side_down_trigger_remaining_minions() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn spell_points_deducts_dmg_costs_enforces_high_level_gate_and_keeps_pact_separate() {
+fn spell_points_deducts_configured_costs_enforces_high_level_gate_and_keeps_pact_separate() {
     let opts = EncounterOptions {
         spell_points: true,
         ..Default::default()
@@ -706,10 +758,10 @@ fn spell_points_deducts_dmg_costs_enforces_high_level_gate_and_keeps_pact_separa
             .resource("spell-points")
             .unwrap()
             .current,
-        73
+        50
     );
 
-    // Cast level 1 bolt-1 -> costs 2 spell points (73 -> 71)
+    // Cast level 1 bolt-1 -> costs 1 synthetic spell point (50 -> 49)
     begin_turn(&mut state, "Caster SP");
     engine::use_ability(
         &mut state,
@@ -728,10 +780,10 @@ fn spell_points_deducts_dmg_costs_enforces_high_level_gate_and_keeps_pact_separa
             .resource("spell-points")
             .unwrap()
             .current,
-        71
+        49
     );
 
-    // Upcast bolt-1 to level 3 -> costs 5 spell points (71 -> 66)
+    // Upcast bolt-1 to level 3 -> costs 4 synthetic spell points (49 -> 45)
     state.combatants[caster].action_used = false;
     state.combatants[caster].once_used.clear();
     engine::use_ability(
@@ -752,10 +804,10 @@ fn spell_points_deducts_dmg_costs_enforces_high_level_gate_and_keeps_pact_separa
             .resource("spell-points")
             .unwrap()
             .current,
-        66
+        45
     );
 
-    // Cast level 6 nova-6 -> costs 9 spell points (66 -> 57) AND spends spell-points-high-6 (1 -> 0)
+    // Cast level 6 nova-6 -> costs 8 synthetic spell points (45 -> 37) AND spends spell-points-high-6 (1 -> 0)
     state.combatants[caster].action_used = false;
     state.combatants[caster].once_used.clear();
     let grunt = state.find_index("Grunt").unwrap();
@@ -777,7 +829,7 @@ fn spell_points_deducts_dmg_costs_enforces_high_level_gate_and_keeps_pact_separa
             .resource("spell-points")
             .unwrap()
             .current,
-        57
+        37
     );
     assert_eq!(
         state.combatants[caster]
@@ -787,7 +839,7 @@ fn spell_points_deducts_dmg_costs_enforces_high_level_gate_and_keeps_pact_separa
         0
     );
 
-    // Second 6th-level cast before long rest -> MUST fail closed (points stay 57)
+    // Second 6th-level cast before long rest -> MUST fail closed (points stay 37)
     state.combatants[caster].action_used = false;
     state.combatants[caster].once_used.clear();
     let err = engine::use_ability(
@@ -811,7 +863,7 @@ fn spell_points_deducts_dmg_costs_enforces_high_level_gate_and_keeps_pact_separa
             .resource("spell-points")
             .unwrap()
             .current,
-        57
+        37
     );
 
     // Pact Magic stays completely separate (deducts pact-slot, NOT spell-points)
@@ -834,7 +886,7 @@ fn spell_points_deducts_dmg_costs_enforces_high_level_gate_and_keeps_pact_separa
             .resource("spell-points")
             .unwrap()
             .current,
-        57
+        37
     );
     assert_eq!(
         state.combatants[caster]
@@ -971,5 +1023,108 @@ fn cli_quick_inherits_sidecar_hardness_and_optional_rules_with_flag_overrides() 
     assert_eq!(
         fs::read(&legacy_path).unwrap(),
         fs::read(&resaved_path).unwrap()
+    );
+}
+
+#[test]
+fn default_srd_libraries_omit_non_srd_optional_rules_and_unconfigured_paths_fail_closed() {
+    let lib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../rules/combat");
+    for ruleset in ["2014", "2024"] {
+        let sources = ContentSources {
+            libraries: vec![lib.clone()],
+            ..ContentSources::default()
+        };
+        let reg = sources
+            .load_with_ruleset(Some(ruleset))
+            .unwrap_or_else(|e| panic!("load {ruleset} rules library: {e:#}"));
+        assert!(
+            reg.rules.optional_rules.is_none(),
+            "default SRD {ruleset} library must not ship non-SRD DMG optional_rules"
+        );
+        for cond_id in [
+            "morale-broken",
+            "system-shock-shaken",
+            "system-shock-reeling",
+        ] {
+            assert!(
+                reg.conditions.get(cond_id).is_none(),
+                "default SRD {ruleset} library must not ship non-SRD condition {cond_id}"
+            );
+        }
+    }
+
+    // Unconfigured SpellPointsRule has no hardcoded fallback cost table.
+    let empty_sp = SpellPointsRule::default();
+    assert_eq!(empty_sp.cost_for_level(1), None);
+    assert_eq!(empty_sp.cost_for_level(6), None);
+
+    // Casting under spell_points=true without configured cost_by_level fails closed.
+    let mut unconfigured_sp = base_registry(false);
+    unconfigured_sp.rules.optional_rules = None;
+    let mut sp_state = build_state(
+        unconfigured_sp,
+        &["caster-sp"],
+        &[],
+        EncounterOptions {
+            spell_points: true,
+            ..Default::default()
+        },
+    );
+    begin_turn(&mut sp_state, "Caster SP");
+    let err = engine::use_ability(
+        &mut sp_state,
+        "Caster SP",
+        "bolt-1",
+        &engine::UseOptions {
+            targets: vec!["Grunt".into()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[]),
+        &mut Vec::new(),
+    )
+    .expect_err("unconfigured spell points must fail closed");
+    assert!(
+        format!("{err:#}").contains("no spell-points cost configured for spell level 1"),
+        "unexpected error: {err:#}"
+    );
+    let caster = sp_state.find_index("Caster SP").unwrap();
+    assert_eq!(
+        sp_state.combatants[caster]
+            .resource("spell-points")
+            .unwrap()
+            .current,
+        50
+    );
+
+    // Massive Damage without configured table logs an unconfigured note and leaves HP/conditions intact.
+    let mut unconfigured_md = base_registry(false);
+    unconfigured_md.rules.optional_rules = None;
+    let mut md_state = build_state(
+        unconfigured_md,
+        &["hero-a"],
+        &[],
+        EncounterOptions {
+            massive_damage: true,
+            ..Default::default()
+        },
+    );
+    let mut log = Vec::new();
+    engine::damage(
+        &mut md_state,
+        "Grunt",
+        "10",
+        Some("slashing"),
+        false,
+        &mut ScriptedRng::new(&[5]),
+        &mut log,
+    )
+    .expect("damage succeeds");
+    let g = md_state.find_index("Grunt").unwrap();
+    assert_eq!(md_state.combatants[g].hp, 10);
+    assert!(md_state.combatants[g].conditions.is_empty());
+    assert!(
+        log.iter().any(|l| l.contains("[MASSIVE DAMAGE]")
+            && l.contains("no massive_damage.table is configured")),
+        "expected unconfigured massive_damage note, got: {log:?}"
     );
 }

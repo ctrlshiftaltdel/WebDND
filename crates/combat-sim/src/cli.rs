@@ -1191,7 +1191,7 @@ pub enum Command {
         threads: Option<usize>,
     },
 
-    /// Estimate Theater of the Mind AoE target count using 2014 DMG p.249 rules (read-only).
+    /// Estimate Theater of the Mind AoE target count using a simple geometric heuristic (read-only).
     Aoe {
         /// Area shape: cone, cube, cylinder, line, or sphere.
         #[arg(long, value_enum)]

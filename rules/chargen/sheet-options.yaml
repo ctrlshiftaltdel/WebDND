@@ -22,9 +22,9 @@ fighting_style_classes:
     paladin: {level: 2, allowed: [defense, dueling, great-weapon-fighting, protection]}
     ranger: {level: 2, allowed: [archery, defense, dueling, two-weapon-fighting]}
   "2024":
-    fighter: {level: 1, allowed: []}
-    paladin: {level: 2, allowed: []}
-    ranger: {level: 2, allowed: []}
+    fighter: {level: 1, allowed: [archery, defense, great-weapon-fighting, two-weapon-fighting]}
+    paladin: {level: 2, allowed: [archery, defense, great-weapon-fighting, two-weapon-fighting, blessed-warrior]}
+    ranger: {level: 2, allowed: [archery, defense, great-weapon-fighting, two-weapon-fighting, druidic-warrior]}
 
 backgrounds:
   "2014":

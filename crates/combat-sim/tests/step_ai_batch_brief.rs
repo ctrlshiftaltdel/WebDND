@@ -815,5 +815,28 @@ fn batch_rejects_outer_global_flags_before_execution() {
         "rejected --json batch must not mutate state"
     );
 
+    // 4) Outer `--player` combined with DM-only `turn-brief` inside batch must fail closed
+    //    BEFORE step 1 (`next`) executes, leaving the state file byte-for-byte unchanged.
+    let outer_player_err = run_cmd(&["--player", "--state", state_s, "batch", "next; turn-brief"]);
+    assert!(
+        !outer_player_err.status.success(),
+        "outer --player batch with turn-brief must exit non-zero"
+    );
+    let stdout_outer = String::from_utf8_lossy(&outer_player_err.stdout);
+    let stderr_outer = String::from_utf8_lossy(&outer_player_err.stderr);
+    assert!(
+        stderr_outer.contains("turn-brief is DM-only"),
+        "expected DM-only turn-brief rejection in stderr, got: {stderr_outer}"
+    );
+    assert!(
+        stdout_outer.trim().is_empty(),
+        "rejected outer --player batch must not emit stdout: {stdout_outer}"
+    );
+    assert_eq!(
+        before,
+        fs::read(&state).expect("read state after outer --player batch"),
+        "rejected outer --player batch must not mutate state before turn-brief"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

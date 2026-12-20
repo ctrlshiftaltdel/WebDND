@@ -15,7 +15,8 @@ available at https://creativecommons.org/licenses/by/4.0/legalcode.
 
 Files containing SRD-derived data (game mechanics re-expressed in the
 WebDND / combat-sim YAML and JSON pack formats):
-  - rules/combat/common/*.yaml                 SRD 5.1 and SRD 5.2.1
+  - rules/combat/common/*.yaml                 SRD 5.1 and SRD 5.2.1 (excludes
+    non-SRD DMG optional rules tables and helper conditions)
   - rules/combat/2014/**/*.yaml                SRD 5.1 (class features, spells,
     monsters, conditions, rules; excludes non-SRD PHB 2014 feats and DMG
     encounter budget tables)
@@ -32,7 +33,8 @@ WebDND / combat-sim YAML and JSON pack formats):
   - rules/chargen/classes-2014.yaml            SRD 5.1
   - rules/chargen/classes-2024.yaml            SRD 5.2.1
   - rules/chargen/sheet-options.yaml           SRD 5.1 and SRD 5.2.1 (verified
-    SRD fighting styles, backgrounds, and starting equipment only)
+    SRD fighting styles with edition/class-legal `allowed` lists, backgrounds,
+    and starting equipment only)
   - rules/chargen/weapons.yaml                 SRD 5.1 and SRD 5.2.1
 
 Dungeons & Dragons and D&D are trademarks of Wizards of the Coast LLC. This

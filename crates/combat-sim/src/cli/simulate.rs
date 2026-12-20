@@ -93,7 +93,7 @@ pub fn quick_yaml_with_mode(
     }
 }
 
-/// DMG p.249 Theater of the Mind AoE target estimate.
+/// Original geometric Theater of the Mind AoE target estimate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AoeEstimate {
     pub shape: &'static str,
@@ -105,8 +105,8 @@ pub struct AoeEstimate {
     pub source: &'static str,
 }
 
-/// Estimate affected targets in Theater of the Mind using 2014 DMG p.249
-/// "Adjudicating Areas of Effect" (rounded up, minimum 1).
+/// Estimate affected targets in Theater of the Mind using a simple original
+/// geometric spacing heuristic (rounded up, minimum 1).
 pub fn estimate_aoe(
     shape: AoeShapeArg,
     size_ft: i32,
@@ -117,11 +117,11 @@ pub fn estimate_aoe(
     }
     let size = size_ft as u32;
     let (divisor, formula) = match shape {
-        AoeShapeArg::Cone => (10u32, "ceil(size / 10)"),
-        AoeShapeArg::Cube => (5u32, "ceil(size / 5)"),
-        AoeShapeArg::Cylinder => (5u32, "ceil(radius / 5)"),
-        AoeShapeArg::Sphere => (5u32, "ceil(radius / 5)"),
-        AoeShapeArg::Line => (30u32, "ceil(length / 30)"),
+        AoeShapeArg::Cone => (15u32, "ceil(length / 15)"),
+        AoeShapeArg::Cube => (10u32, "ceil(side / 10)"),
+        AoeShapeArg::Cylinder => (10u32, "ceil(radius / 10)"),
+        AoeShapeArg::Sphere => (10u32, "ceil(radius / 10)"),
+        AoeShapeArg::Line => (20u32, "ceil(length / 20)"),
     };
     let base_targets = size.div_ceil(divisor).max(1);
     let estimated_targets = match density {
@@ -136,7 +136,7 @@ pub fn estimate_aoe(
         base_targets,
         estimated_targets,
         formula,
-        source: "2014 DMG p.249 (Adjudicating Areas of Effect)",
+        source: "WebDND geometric ToTM heuristic",
     })
 }
 
@@ -736,38 +736,39 @@ mod tests {
     }
 
     #[test]
-    fn estimate_aoe_follows_dmg_249_formulas_and_densities() {
-        // 15-ft cone: ceil(15/10) = 2
-        let cone = estimate_aoe(AoeShapeArg::Cone, 15, AoeDensityArg::Normal).unwrap();
+    fn estimate_aoe_geometric_heuristic_and_densities() {
+        // 30-ft cone: ceil(30/15) = 2
+        let cone = estimate_aoe(AoeShapeArg::Cone, 30, AoeDensityArg::Normal).unwrap();
         assert_eq!(cone.base_targets, 2);
         assert_eq!(cone.estimated_targets, 2);
+        assert_eq!(cone.source, "WebDND geometric ToTM heuristic");
 
-        // 20-ft radius sphere (Fireball): ceil(20/5) = 4
+        // 20-ft radius sphere: ceil(20/10) = 2
         let sphere = estimate_aoe(AoeShapeArg::Sphere, 20, AoeDensityArg::Normal).unwrap();
-        assert_eq!(sphere.base_targets, 4);
-        assert_eq!(sphere.estimated_targets, 4);
+        assert_eq!(sphere.base_targets, 2);
+        assert_eq!(sphere.estimated_targets, 2);
 
-        // Clustered fireball: 4 + max(1, 4/2) = 6
+        // Clustered sphere: 2 + max(1, 2/2) = 3
         let clustered = estimate_aoe(AoeShapeArg::Sphere, 20, AoeDensityArg::Clustered).unwrap();
-        assert_eq!(clustered.estimated_targets, 6);
+        assert_eq!(clustered.estimated_targets, 3);
 
-        // Spread fireball: 4 - 1 = 3
+        // Spread sphere: 2 - 1 = 1
         let spread = estimate_aoe(AoeShapeArg::Sphere, 20, AoeDensityArg::Spread).unwrap();
-        assert_eq!(spread.estimated_targets, 3);
+        assert_eq!(spread.estimated_targets, 1);
 
-        // 100-ft line (Lightning Bolt): ceil(100/30) = 4
+        // 100-ft line: ceil(100/20) = 5
         let line = estimate_aoe(AoeShapeArg::Line, 100, AoeDensityArg::Normal).unwrap();
-        assert_eq!(line.base_targets, 4);
+        assert_eq!(line.base_targets, 5);
 
-        // 10-ft cube / cylinder: ceil(10/5) = 2
+        // 20-ft cube / cylinder: ceil(20/10) = 2
         assert_eq!(
-            estimate_aoe(AoeShapeArg::Cube, 10, AoeDensityArg::Normal)
+            estimate_aoe(AoeShapeArg::Cube, 20, AoeDensityArg::Normal)
                 .unwrap()
                 .base_targets,
             2
         );
         assert_eq!(
-            estimate_aoe(AoeShapeArg::Cylinder, 10, AoeDensityArg::Normal)
+            estimate_aoe(AoeShapeArg::Cylinder, 20, AoeDensityArg::Normal)
                 .unwrap()
                 .base_targets,
             2
@@ -775,7 +776,7 @@ mod tests {
 
         // Spread never drops below 1.
         assert_eq!(
-            estimate_aoe(AoeShapeArg::Line, 30, AoeDensityArg::Spread)
+            estimate_aoe(AoeShapeArg::Line, 20, AoeDensityArg::Spread)
                 .unwrap()
                 .estimated_targets,
             1

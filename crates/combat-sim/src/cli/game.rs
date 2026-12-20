@@ -23,7 +23,7 @@ pub(super) fn run_game(cli: Cli, observation: &mut ReactionObservation) -> Resul
     } = cli;
 
     if let Command::Batch { commands } = command {
-        let steps = parse_and_validate_batch(&commands)?;
+        let steps = parse_and_validate_batch(&commands, player)?;
         let total = steps.len();
         for (idx, (raw_step, sub_cmd)) in steps.iter().enumerate() {
             let step_cli = Cli {

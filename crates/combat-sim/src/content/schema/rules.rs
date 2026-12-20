@@ -474,18 +474,6 @@ impl SpellPointsRule {
         self.cost_by_level
             .as_ref()
             .and_then(|map| map.get(&level).copied())
-            .or(match level {
-                1 => Some(2),
-                2 => Some(3),
-                3 => Some(5),
-                4 => Some(6),
-                5 => Some(7),
-                6 => Some(9),
-                7 => Some(10),
-                8 => Some(11),
-                9 => Some(13),
-                _ => None,
-            })
     }
 
     pub fn max_high_level_casts(&self) -> u32 {

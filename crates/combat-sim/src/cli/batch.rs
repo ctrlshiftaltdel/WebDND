@@ -83,7 +83,10 @@ pub(super) fn run_step_ai_action(
 
 /// Splits a batch command string on `;` outside quotes, then tokenizes and
 /// validates every sub-command via `Cli::try_parse_from` before anything runs.
-pub(super) fn parse_and_validate_batch(raw: &str) -> Result<Vec<(String, Command)>> {
+pub(super) fn parse_and_validate_batch(
+    raw: &str,
+    outer_player: bool,
+) -> Result<Vec<(String, Command)>> {
     let segments = split_semicolons(raw)?;
     if segments.is_empty() {
         bail!("batch requires at least one sub-command");
@@ -149,13 +152,18 @@ pub(super) fn parse_and_validate_batch(raw: &str) -> Result<Vec<(String, Command
                 forbidden.join(", ")
             );
         }
-        validate_batch_subcommand(&command, idx + 1, &segment)?;
+        validate_batch_subcommand(&command, idx + 1, &segment, outer_player)?;
         parsed.push((segment, command));
     }
     Ok(parsed)
 }
 
-fn validate_batch_subcommand(command: &Command, step_num: usize, raw: &str) -> Result<()> {
+fn validate_batch_subcommand(
+    command: &Command,
+    step_num: usize,
+    raw: &str,
+    outer_player: bool,
+) -> Result<()> {
     match command {
         Command::New { .. }
         | Command::Quick { .. }
@@ -170,6 +178,11 @@ fn validate_batch_subcommand(command: &Command, step_num: usize, raw: &str) -> R
         | Command::Encounter { .. } => {
             bail!(
                 "batch step {step_num} (`{raw}`) uses a command that is not allowed inside `batch`"
+            );
+        }
+        Command::TurnBrief { .. } if outer_player => {
+            bail!(
+                "batch step {step_num} (`{raw}`): turn-brief is DM-only. Use --player map for a player view."
             );
         }
         _ => Ok(()),
