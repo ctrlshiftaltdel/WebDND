@@ -1678,5 +1678,43 @@
       "role": "reference",
       "reason": "Historical mobile/review preview screenshot"
     }
+  ],
+  "derived_artifacts": [
+    {
+      "path": "p1-first-encounter/derived/avatars/player-128.png",
+      "source_path": "encounter-p1-p3/encounter/player-avatar.png",
+      "format": "png",
+      "dimensions": "128x128",
+      "bytes": 32909,
+      "sha256": "bd73e490db1e090373b046a45d2b9e7d75f699208a17a3be70730bf3a52cd8e3",
+      "reason": "Downsampled 128x128 runtime player HUD avatar derived from master"
+    },
+    {
+      "path": "p1-first-encounter/derived/avatars/enemy-mage-128.png",
+      "source_path": "encounter-p1-p3/encounter/enemy-mage-avatar.png",
+      "format": "png",
+      "dimensions": "128x128",
+      "bytes": 31004,
+      "sha256": "49e50455ff24c7503fe607fe08ebc373d4b3b8ec838d4f5516078d57fd2ebbf5",
+      "reason": "Downsampled 128x128 runtime enemy mage HUD avatar derived from master (shown only after identification)"
+    },
+    {
+      "path": "p0-export/icons/spell/shield-24.svg",
+      "source_path": "encounter-p1-p3/encounter/shield-icon.png",
+      "format": "svg",
+      "dimensions": "0 0 24 24",
+      "bytes": 285,
+      "sha256": "5fa4e599a89c7fbedfc50f96fdceae4ee3008f9167562cc3e9cf50dd86fd129c",
+      "reason": "Simplified 24px vector Shield spell icon derived from master"
+    },
+    {
+      "path": "p0-export/icons/spell/magic-missile-24.svg",
+      "source_path": "encounter-p1-p3/encounter/magic-missile-icon.png",
+      "format": "svg",
+      "dimensions": "0 0 24 24",
+      "bytes": 299,
+      "sha256": "8e3828efa5a901c8f354c894cb84873d90f30091bcec22b8eb254d441b9f12e5",
+      "reason": "Simplified 24px vector Magic Missile spell icon derived from master"
+    }
   ]
 }

@@ -13,6 +13,8 @@
       "dimensions": "1200x600",
       "bytes": 1183084,
       "sha256": "43c09184dca3c3850991a8b473a067a55f5221a0bfab5a5f28b4d840c659d594",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.scene"
     },
     {
@@ -24,6 +26,8 @@
       "dimensions": "128x128",
       "bytes": 32909,
       "sha256": "bd73e490db1e090373b046a45d2b9e7d75f699208a17a3be70730bf3a52cd8e3",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.portrait"
     },
     {
@@ -35,6 +39,9 @@
       "dimensions": "128x128",
       "bytes": 31004,
       "sha256": "49e50455ff24c7503fe607fe08ebc373d4b3b8ec838d4f5516078d57fd2ebbf5",
+      "visibility": "after_identification",
+      "load_timing": "on_identification",
+      "unidentified_fallback_id": "first_scene.fallback.unknown_creature",
       "fallback_id": "first_scene.fallback.portrait"
     },
     {
@@ -46,6 +53,8 @@
       "dimensions": "256x256",
       "bytes": 54141,
       "sha256": "f64cb62a9df2be0b79ca57e256deec5a2bc58f98a5690b55db140f5ae17922a8",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.spell.shield_24"
     },
     {
@@ -57,6 +66,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 285,
       "sha256": "5fa4e599a89c7fbedfc50f96fdceae4ee3008f9167562cc3e9cf50dd86fd129c",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.spell"
     },
     {
@@ -68,6 +79,8 @@
       "dimensions": "256x256",
       "bytes": 37361,
       "sha256": "bfe7649f0c03f878ad7784d308ff08d7396c449c2225ceba405eeca57b60667c",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.spell.magic_missile_24"
     },
     {
@@ -79,6 +92,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 299,
       "sha256": "8e3828efa5a901c8f354c894cb84873d90f30091bcec22b8eb254d441b9f12e5",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.spell"
     },
     {
@@ -90,6 +105,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 287,
       "sha256": "0e8e60dda17f07bef146cff26d1d1925f496637a12663de6abd102ee9fc6a647",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -101,6 +118,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 254,
       "sha256": "7bef6b18dd63ffcabdccbe7e8c07500d5450839e5ba27caa0d13a6b718691628",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -112,6 +131,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 326,
       "sha256": "a4cdd1c8084df164ad1a3b06f9f4a81b9ae186c5150bc2dc076a13daa4ac1b27",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -123,6 +144,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 238,
       "sha256": "d8a9687f4df549891d74d1953ff11f115c3a2c92acafed0a887f35015d809609",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -134,6 +157,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 340,
       "sha256": "c4a37ccaacdb67e097b47c99ba0ac43032bd0f58a124277c35d51664da898467",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -145,6 +170,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 303,
       "sha256": "2cce09d8382a1320fdf2a615b7b6b1d365ceb8094c60ef51a06ac3bc10dd7279",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -156,6 +183,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 299,
       "sha256": "cba250ea5ff1362ae3a3ef5617301ed71ba67c79c9450d735792d4c259265404",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -167,6 +196,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 251,
       "sha256": "1e9a80ebcaabe6b60b34229ef39f9c3cccdf8214f9057ad1c569f20144eb69cb",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -178,6 +209,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 343,
       "sha256": "95b8d0e62adb79817d0a0374e233ec4fc022211128fef46fa4ef1e6dffc05589",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -189,6 +222,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 254,
       "sha256": "e03a885eedbf1d45cef3a9ff3c820118b49ce2808034978cb1cd566a899e16b0",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": "first_scene.fallback.ui_empty"
     },
     {
@@ -200,6 +235,8 @@
       "dimensions": "0 0 64 64",
       "bytes": 333,
       "sha256": "451af9b5301e6b61c33ab224d00172bf57e242f832e6f67123fc6732656eac02",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": null
     },
     {
@@ -211,6 +248,8 @@
       "dimensions": "960x480",
       "bytes": 610192,
       "sha256": "1d89659045366249cca6044a0374cf2ee40d45b8ed2b5185353d0bc06c663b73",
+      "visibility": "always",
+      "load_timing": "on_fallback",
       "fallback_id": null
     },
     {
@@ -222,6 +261,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 280,
       "sha256": "9cc308911dd8d7339d8d188a2be2f90d70d924b73a5533c479284c60455029c2",
+      "visibility": "always",
+      "load_timing": "on_fallback",
       "fallback_id": null
     },
     {
@@ -233,6 +274,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 248,
       "sha256": "18d72928a7a14f38b2ec8405b05ae7d7b4f2049b2306ff50433c57acfe51dcd1",
+      "visibility": "always",
+      "load_timing": "eager",
       "fallback_id": null
     },
     {
@@ -244,6 +287,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 324,
       "sha256": "66de67de63b6c0441418abde3a58c1bf2690f1420c9f34ee85d8c5e2c9de12bb",
+      "visibility": "always",
+      "load_timing": "on_fallback",
       "fallback_id": null
     },
     {
@@ -255,6 +300,8 @@
       "dimensions": "0 0 24 24",
       "bytes": 276,
       "sha256": "2528056516ea0136d996c60f8e334ef1d55dbc982053708cf6f6768bbbf9de62",
+      "visibility": "always",
+      "load_timing": "on_fallback",
       "fallback_id": null
     }
   ]

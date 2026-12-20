@@ -3,16 +3,25 @@
 
 Validates:
 1. Archive manifest (docs/images/web-assets/manifest.json):
-   - Path uniqueness, relative-path safety (no traversal/escape), existence,
-     exact raw byte size, and SHA-256.
+   - Canonical relative POSIX paths, resolved-realpath uniqueness (blocks `./`,
+     `//`, `..`, symlinks, and path aliases), existence, exact raw byte size,
+     and SHA-256.
    - `aliases` are informational only and never double-counted.
 2. Usage classification (docs/images/web-assets/asset-usage.json):
    - 1-to-1 coverage of all archive paths with unique role in
      {master, reference, runtime, retired}.
+   - Positive registry (`derived_artifacts`) for optimized runtime artifacts
+     derived outside the archive manifest, verifying provenance, bytes, SHA-256,
+     and actual image format/dimensions.
 3. First-scene runtime sub-manifest (docs/images/web-assets/first-scene-manifest.json):
-   - Stable public IDs, source_path provenance, runtime_path byte size & SHA-256.
-   - Prohibits master, reference/screenshot, or retired assets from entering first-scene.
-   - Verifies fallback_id referential integrity and acyclicity.
+   - Stable public IDs, non-empty purpose, explicit fallback_id, visibility &
+     load_timing metadata, source_path provenance, and runtime_path validation.
+   - Prohibits master, reference/screenshot, retired, or unregistered files from
+     entering first-scene (checked via canonical path AND resolved realpath).
+   - Inspects actual PNG/WebP headers or SVG XML root/viewBox against declared
+     format and dimensions.
+   - Verifies fallback_id referential integrity, acyclicity, and unidentified
+     fallback safety.
 """
 
 from __future__ import annotations
@@ -21,13 +30,17 @@ import argparse
 import hashlib
 import json
 import pathlib
+import struct
 import sys
+import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
 ALLOWED_ROLES = frozenset({"master", "reference", "runtime", "retired"})
-FORBIDDEN_RUNTIME_SEGMENTS = ("/review/", "/evidence/", "mobile-preview", "viewport-", "board-")
+ALLOWED_FORMATS = frozenset({"png", "webp", "svg"})
+ALLOWED_VISIBILITY = frozenset({"always", "after_identification"})
+ALLOWED_LOAD_TIMING = frozenset({"eager", "on_identification", "on_fallback"})
 
 
 @dataclass
@@ -37,27 +50,40 @@ class ValidationResult:
     archive_formats: dict[str, int] = field(default_factory=dict)
     archive_total_bytes: int = 0
     role_counts: dict[str, int] = field(default_factory=dict)
+    derived_count: int = 0
     first_scene_count: int = 0
     first_scene_total_bytes: int = 0
+    first_scene_timing_bytes: dict[str, int] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
         return len(self.errors) == 0
 
 
-def _resolve_safe_relative_path(base_dir: pathlib.Path, rel_path: Any, label: str) -> tuple[pathlib.Path | None, str | None]:
-    if not isinstance(rel_path, str) or not rel_path.strip():
-        return None, f"{label}: path must be a non-empty string"
+def _resolve_safe_relative_path(
+    base_dir: pathlib.Path,
+    rel_path: Any,
+    label: str,
+) -> tuple[pathlib.Path | None, str | None]:
+    if not isinstance(rel_path, str) or not rel_path or rel_path != rel_path.strip():
+        return None, f"{label}: path must be a non-empty string without leading/trailing whitespace"
     if "\\" in rel_path:
         return None, f"{label}: path '{rel_path}' contains backslash"
-    pure = pathlib.PurePosixPath(rel_path)
-    if pure.is_absolute() or rel_path.startswith("/"):
+    if rel_path.startswith("/"):
         return None, f"{label}: path '{rel_path}' must be relative (escapes root)"
-    if any(part == ".." for part in pure.parts):
+    if rel_path.endswith("/"):
+        return None, f"{label}: path '{rel_path}' is not canonical (trailing slash)"
+    if "//" in rel_path:
+        return None, f"{label}: path '{rel_path}' is not canonical (repeated separator '//')"
+
+    parts = rel_path.split("/")
+    if any(part == ".." for part in parts):
         return None, f"{label}: path '{rel_path}' contains parent traversal '..'"
+    if any(part in ("", ".") for part in parts):
+        return None, f"{label}: path '{rel_path}' is not a canonical relative POSIX path"
 
     base_resolved = base_dir.resolve()
-    candidate = (base_dir / pathlib.Path(*pure.parts)).resolve()
+    candidate = (base_dir / pathlib.Path(*parts)).resolve()
     try:
         candidate.relative_to(base_resolved)
     except ValueError:
@@ -69,28 +95,87 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _inspect_image(data: bytes) -> tuple[str | None, str | None, str | None]:
+    """Inspect raw bytes and return (format, dimensions, error)."""
+    # PNG: 8-byte signature + IHDR chunk (4 len + 4 'IHDR' + 4 width + 4 height)
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        if len(data) < 24 or data[12:16] != b"IHDR":
+            return None, None, "corrupt PNG header (missing IHDR)"
+        width, height = struct.unpack(">II", data[16:24])
+        if width == 0 or height == 0:
+            return None, None, f"invalid PNG dimensions {width}x{height}"
+        return "png", f"{width}x{height}", None
+
+    # WebP: RIFF....WEBP + VP8X / VP8L / VP8
+    if len(data) >= 16 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8X" and len(data) >= 30:
+            width = 1 + int.from_bytes(data[24:27], "little")
+            height = 1 + int.from_bytes(data[27:30], "little")
+            return "webp", f"{width}x{height}", None
+        if chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+            bits = int.from_bytes(data[21:25], "little")
+            width = (bits & 0x3FFF) + 1
+            height = ((bits >> 14) & 0x3FFF) + 1
+            return "webp", f"{width}x{height}", None
+        if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+            width = int.from_bytes(data[26:28], "little") & 0x3FFF
+            height = int.from_bytes(data[28:30], "little") & 0x3FFF
+            return "webp", f"{width}x{height}", None
+        return None, None, f"corrupt or unsupported WebP chunk '{chunk!r}'"
+
+    # SVG: UTF-8 XML with root <svg> and viewBox
+    try:
+        text = data.decode("utf-8").lstrip("\ufeff \t\r\n")
+    except UnicodeDecodeError:
+        return None, None, "unrecognized binary file (expected PNG, WebP, or SVG)"
+
+    if not text.startswith("<"):
+        return None, None, "non-image text file (expected PNG, WebP, or SVG)"
+
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        return None, None, f"invalid XML/SVG: {exc}"
+
+    local_tag = root.tag.rsplit("}", 1)[-1]
+    if local_tag != "svg":
+        return None, None, f"XML root is <{local_tag}>, expected <svg>"
+
+    view_box = root.attrib.get("viewBox")
+    if not isinstance(view_box, str) or not view_box.strip():
+        return None, None, "SVG missing required viewBox attribute"
+
+    normalized_vb = " ".join(view_box.split())
+    return "svg", normalized_vb, None
+
+
 def validate_archive(
     assets_root: pathlib.Path,
     manifest_path: pathlib.Path,
     result: ValidationResult,
-) -> dict[str, dict[str, Any]]:
-    """Validate manifest.json against raw bytes on disk. Returns path -> entry map."""
+) -> tuple[dict[str, dict[str, Any]], dict[pathlib.Path, str]]:
+    """Validate manifest.json against raw bytes on disk.
+
+    Returns (path -> entry map, resolved_realpath -> canonical_path map).
+    """
     if not manifest_path.is_file():
         result.errors.append(f"manifest: file not found at '{manifest_path}'")
-        return {}
+        return {}, {}
 
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001
         result.errors.append(f"manifest: failed to parse JSON '{manifest_path}': {exc}")
-        return {}
+        return {}, {}
 
     assets = manifest.get("assets")
     if not isinstance(assets, list):
         result.errors.append("manifest: top-level 'assets' must be a list")
-        return {}
+        return {}, {}
 
     seen: dict[str, dict[str, Any]] = {}
+    seen_resolved: dict[pathlib.Path, str] = {}
     fmt_counter: Counter[str] = Counter()
     total_bytes = 0
 
@@ -108,7 +193,14 @@ def validate_archive(
         if raw_path in seen:
             result.errors.append(f"manifest: duplicate path '{raw_path}'")
             continue
+        if resolved in seen_resolved:
+            result.errors.append(
+                f"manifest: duplicate resolved path '{raw_path}' "
+                f"(conflicts with '{seen_resolved[resolved]}')"
+            )
+            continue
         seen[raw_path] = entry
+        seen_resolved[resolved] = raw_path
 
         if not resolved.is_file():
             result.errors.append(f"manifest: missing file '{raw_path}'")
@@ -137,31 +229,39 @@ def validate_archive(
     result.archive_count = len(seen)
     result.archive_formats = dict(sorted(fmt_counter.items()))
     result.archive_total_bytes = total_bytes
-    return seen
+    return seen, seen_resolved
 
 
 def validate_usage(
+    assets_root: pathlib.Path,
     usage_path: pathlib.Path,
     archive_map: dict[str, dict[str, Any]],
+    archive_resolved: dict[pathlib.Path, str],
     result: ValidationResult,
-) -> dict[str, str]:
-    """Validate asset-usage.json 1-to-1 classification. Returns path -> role map."""
+) -> tuple[
+    dict[str, str],
+    dict[pathlib.Path, tuple[str, str]],
+    dict[str, dict[str, Any]],
+    dict[pathlib.Path, str],
+]:
+    """Validate asset-usage.json 1-to-1 classification and derived_artifacts registry."""
     if not usage_path.is_file():
         result.errors.append(f"usage: file not found at '{usage_path}'")
-        return {}
+        return {}, {}, {}, {}
 
     try:
         doc = json.loads(usage_path.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001
         result.errors.append(f"usage: failed to parse JSON '{usage_path}': {exc}")
-        return {}
+        return {}, {}, {}, {}
 
     entries = doc.get("entries")
     if not isinstance(entries, list):
         result.errors.append("usage: top-level 'entries' must be a list")
-        return {}
+        return {}, {}, {}, {}
 
     role_map: dict[str, str] = {}
+    resolved_role_map: dict[pathlib.Path, tuple[str, str]] = {}
     role_counter: Counter[str] = Counter()
 
     for idx, item in enumerate(entries):
@@ -170,11 +270,20 @@ def validate_usage(
             continue
         p = item.get("path")
         role = item.get("role")
-        if not isinstance(p, str) or not p:
-            result.errors.append(f"usage: entries[{idx}] missing valid 'path'")
+        resolved, err = _resolve_safe_relative_path(assets_root, p, f"usage.entries[{idx}]")
+        if err:
+            result.errors.append(err)
             continue
+        assert isinstance(p, str) and resolved is not None
+
         if p in role_map:
             result.errors.append(f"usage: duplicate classification for '{p}'")
+            continue
+        if resolved in resolved_role_map:
+            result.errors.append(
+                f"usage: duplicate resolved path '{p}' "
+                f"(conflicts with '{resolved_role_map[resolved][0]}')"
+            )
             continue
         if role not in ALLOWED_ROLES:
             result.errors.append(
@@ -185,14 +294,103 @@ def validate_usage(
             result.errors.append(f"usage: path '{p}' is not in archive manifest.json")
             continue
         role_map[p] = role
+        resolved_role_map[resolved] = (p, role)
         role_counter[role] += 1
 
     unclassified = sorted(set(archive_map.keys()) - set(role_map.keys()))
     for p in unclassified:
         result.errors.append(f"usage: unclassified archive path '{p}'")
 
+    # Validate optional positive registry for derived runtime artifacts outside the 334 archive
+    derived_map: dict[str, dict[str, Any]] = {}
+    derived_resolved: dict[pathlib.Path, str] = {}
+    derived_raw = doc.get("derived_artifacts", [])
+    if not isinstance(derived_raw, list):
+        result.errors.append("usage: top-level 'derived_artifacts' must be a list")
+        derived_raw = []
+
+    for idx, item in enumerate(derived_raw):
+        if not isinstance(item, dict):
+            result.errors.append(f"usage: derived_artifacts[{idx}] is not an object")
+            continue
+        p = item.get("path")
+        resolved, err = _resolve_safe_relative_path(
+            assets_root, p, f"usage.derived_artifacts[{idx}]"
+        )
+        if err:
+            result.errors.append(err)
+            continue
+        assert isinstance(p, str) and resolved is not None
+
+        if p in archive_map or resolved in archive_resolved:
+            conflict = archive_resolved.get(resolved, p)
+            result.errors.append(
+                f"usage: derived_artifacts path '{p}' conflicts with archive asset '{conflict}'"
+            )
+            continue
+        if p in derived_map or resolved in derived_resolved:
+            result.errors.append(f"usage: duplicate derived_artifacts path '{p}'")
+            continue
+
+        src = item.get("source_path")
+        _, src_err = _resolve_safe_relative_path(
+            assets_root, src, f"usage.derived_artifacts[{idx}].source_path"
+        )
+        if src_err:
+            result.errors.append(src_err)
+            continue
+        if src not in archive_map:
+            result.errors.append(
+                f"usage: derived_artifacts '{p}' source_path '{src}' not found in archive manifest"
+            )
+            continue
+
+        reason = item.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            result.errors.append(f"usage: derived_artifacts '{p}' missing non-empty 'reason'")
+
+        if not resolved.is_file():
+            result.errors.append(f"usage: derived_artifacts missing file '{p}'")
+            continue
+
+        data = resolved.read_bytes()
+        expected_bytes = item.get("bytes")
+        expected_sha = item.get("sha256")
+        if not isinstance(expected_bytes, int) or len(data) != expected_bytes:
+            result.errors.append(
+                f"usage: derived_artifacts byte size mismatch for '{p}' "
+                f"(expected {expected_bytes}, actual {len(data)})"
+            )
+        actual_sha = _sha256_bytes(data)
+        if not isinstance(expected_sha, str) or actual_sha != expected_sha:
+            result.errors.append(
+                f"usage: derived_artifacts sha256 mismatch for '{p}' "
+                f"(expected {expected_sha}, actual {actual_sha})"
+            )
+
+        actual_fmt, actual_dims, img_err = _inspect_image(data)
+        if img_err:
+            result.errors.append(f"usage: derived_artifacts invalid image '{p}': {img_err}")
+        else:
+            decl_fmt = item.get("format")
+            decl_dims = item.get("dimensions")
+            if decl_fmt != actual_fmt:
+                result.errors.append(
+                    f"usage: derived_artifacts format mismatch for '{p}' "
+                    f"(declared '{decl_fmt}', actual '{actual_fmt}')"
+                )
+            if decl_dims != actual_dims:
+                result.errors.append(
+                    f"usage: derived_artifacts dimensions mismatch for '{p}' "
+                    f"(declared '{decl_dims}', actual '{actual_dims}')"
+                )
+
+        derived_map[p] = item
+        derived_resolved[resolved] = p
+
     result.role_counts = dict(sorted(role_counter.items()))
-    return role_map
+    result.derived_count = len(derived_map)
+    return role_map, resolved_role_map, derived_map, derived_resolved
 
 
 def validate_first_scene(
@@ -200,9 +398,12 @@ def validate_first_scene(
     first_scene_path: pathlib.Path,
     archive_map: dict[str, dict[str, Any]],
     role_map: dict[str, str],
+    resolved_role_map: dict[pathlib.Path, tuple[str, str]],
+    derived_map: dict[str, dict[str, Any]],
+    derived_resolved: dict[pathlib.Path, str],
     result: ValidationResult,
 ) -> None:
-    """Validate first-scene-manifest.json runtime separation and fallback graph."""
+    """Validate first-scene-manifest.json runtime separation, real image metadata, and fallback graph."""
     if not first_scene_path.is_file():
         result.errors.append(f"first-scene: file not found at '{first_scene_path}'")
         return
@@ -220,6 +421,7 @@ def validate_first_scene(
 
     by_id: dict[str, dict[str, Any]] = {}
     total_bytes = 0
+    timing_bytes: Counter[str] = Counter()
 
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
@@ -235,12 +437,63 @@ def validate_first_scene(
             continue
         by_id[asset_id] = item
 
-        for req_field in ("purpose", "source_path", "runtime_path", "dimensions", "bytes", "sha256"):
+        # Required fields & non-empty checks
+        for req_field in (
+            "purpose",
+            "source_path",
+            "runtime_path",
+            "format",
+            "dimensions",
+            "bytes",
+            "sha256",
+            "fallback_id",
+            "visibility",
+            "load_timing",
+        ):
             if req_field not in item:
-                result.errors.append(f"first-scene: '{asset_id}' missing required field '{req_field}'")
+                result.errors.append(
+                    f"first-scene: '{asset_id}' missing required field '{req_field}'"
+                )
+
+        purpose = item.get("purpose")
+        if "purpose" in item and (not isinstance(purpose, str) or not purpose.strip()):
+            result.errors.append(f"first-scene: '{asset_id}' must have a non-empty 'purpose'")
+
+        decl_fmt = item.get("format")
+        if "format" in item and decl_fmt not in ALLOWED_FORMATS:
+            result.errors.append(
+                f"first-scene: '{asset_id}' invalid format '{decl_fmt}' "
+                f"(allowed: {sorted(ALLOWED_FORMATS)})"
+            )
+
+        decl_dims = item.get("dimensions")
+        if "dimensions" in item and (not isinstance(decl_dims, str) or not decl_dims.strip()):
+            result.errors.append(f"first-scene: '{asset_id}' must have non-empty 'dimensions'")
+
+        visibility = item.get("visibility")
+        if "visibility" in item and visibility not in ALLOWED_VISIBILITY:
+            result.errors.append(
+                f"first-scene: '{asset_id}' invalid visibility '{visibility}' "
+                f"(allowed: {sorted(ALLOWED_VISIBILITY)})"
+            )
+
+        load_timing = item.get("load_timing")
+        if "load_timing" in item and load_timing not in ALLOWED_LOAD_TIMING:
+            result.errors.append(
+                f"first-scene: '{asset_id}' invalid load_timing '{load_timing}' "
+                f"(allowed: {sorted(ALLOWED_LOAD_TIMING)})"
+            )
+
+        if visibility == "after_identification" and load_timing != "on_identification":
+            result.errors.append(
+                f"first-scene: '{asset_id}' has visibility 'after_identification' "
+                f"and must use load_timing 'on_identification' (got '{load_timing}')"
+            )
 
         source_path = item.get("source_path")
-        _, src_err = _resolve_safe_relative_path(assets_root, source_path, f"first-scene[{asset_id}].source_path")
+        _, src_err = _resolve_safe_relative_path(
+            assets_root, source_path, f"first-scene[{asset_id}].source_path"
+        )
         if src_err:
             result.errors.append(src_err)
         elif source_path not in archive_map:
@@ -257,20 +510,31 @@ def validate_first_scene(
             continue
         assert isinstance(runtime_path, str) and resolved_rt is not None
 
-        # Enforce runtime-only boundary: no master, reference, or retired assets in first-scene
-        if runtime_path in role_map:
-            rt_role = role_map[runtime_path]
+        # Enforce runtime-only & positive allowlist boundary via resolved realpath
+        if resolved_rt in resolved_role_map:
+            arch_path, rt_role = resolved_role_map[resolved_rt]
             if rt_role != "runtime":
                 result.errors.append(
-                    f"first-scene: '{asset_id}' runtime_path '{runtime_path}' has forbidden role '{rt_role}'"
+                    f"first-scene: '{asset_id}' runtime_path '{runtime_path}' resolves to "
+                    f"'{arch_path}' with forbidden role '{rt_role}'"
+                )
+            elif runtime_path != arch_path:
+                result.errors.append(
+                    f"first-scene: '{asset_id}' runtime_path '{runtime_path}' aliases "
+                    f"archive path '{arch_path}' (must use canonical archive path)"
+                )
+        elif runtime_path in derived_map and derived_resolved.get(resolved_rt) == runtime_path:
+            reg_src = derived_map[runtime_path].get("source_path")
+            if source_path != reg_src:
+                result.errors.append(
+                    f"first-scene: '{asset_id}' source_path '{source_path}' does not match "
+                    f"registered derived artifact source_path '{reg_src}'"
                 )
         else:
-            # Derived artifact outside the 334 archive: reject review/screenshot paths
-            padded = f"/{runtime_path}"
-            if any(seg in padded for seg in FORBIDDEN_RUNTIME_SEGMENTS):
-                result.errors.append(
-                    f"first-scene: '{asset_id}' runtime_path '{runtime_path}' looks like a review/screenshot asset"
-                )
+            result.errors.append(
+                f"first-scene: '{asset_id}' runtime_path '{runtime_path}' is not an archive "
+                f"runtime asset or registered derived artifact"
+            )
 
         if not resolved_rt.is_file():
             result.errors.append(f"first-scene: '{asset_id}' missing runtime file '{runtime_path}'")
@@ -291,17 +555,60 @@ def validate_first_scene(
                 f"(expected {expected_sha}, actual {actual_sha})"
             )
 
-        total_bytes += len(data)
-
-    # Validate fallback referential integrity and acyclicity
-    for asset_id, item in by_id.items():
-        fb = item.get("fallback_id")
-        if fb is None:
-            continue
-        if not isinstance(fb, str) or fb not in by_id:
+        # Inspect actual image file format and dimensions/viewBox
+        actual_fmt, actual_dims, img_err = _inspect_image(data)
+        if img_err:
             result.errors.append(
-                f"first-scene: '{asset_id}' has dangling fallback_id '{fb}'"
+                f"first-scene: '{asset_id}' invalid image '{runtime_path}': {img_err}"
             )
+        else:
+            if "format" in item and decl_fmt != actual_fmt:
+                result.errors.append(
+                    f"first-scene: '{asset_id}' format mismatch for '{runtime_path}' "
+                    f"(declared '{decl_fmt}', actual '{actual_fmt}')"
+                )
+            if "dimensions" in item and decl_dims != actual_dims:
+                result.errors.append(
+                    f"first-scene: '{asset_id}' dimensions mismatch for '{runtime_path}' "
+                    f"(declared '{decl_dims}', actual '{actual_dims}')"
+                )
+
+        total_bytes += len(data)
+        if isinstance(load_timing, str) and load_timing in ALLOWED_LOAD_TIMING:
+            timing_bytes[load_timing] += len(data)
+
+    # Validate fallback_id and unidentified_fallback_id referential integrity
+    for asset_id, item in by_id.items():
+        if "fallback_id" in item:
+            fb = item["fallback_id"]
+            if fb is not None:
+                if not isinstance(fb, str) or not fb.strip() or fb not in by_id:
+                    result.errors.append(
+                        f"first-scene: '{asset_id}' has dangling fallback_id '{fb}'"
+                    )
+
+        visibility = item.get("visibility")
+        unid_fb = item.get("unidentified_fallback_id")
+        if visibility == "after_identification":
+            if not isinstance(unid_fb, str) or not unid_fb.strip():
+                result.errors.append(
+                    f"first-scene: '{asset_id}' with visibility 'after_identification' "
+                    f"requires 'unidentified_fallback_id'"
+                )
+            elif unid_fb not in by_id:
+                result.errors.append(
+                    f"first-scene: '{asset_id}' has dangling unidentified_fallback_id '{unid_fb}'"
+                )
+            elif by_id[unid_fb].get("visibility") != "always":
+                result.errors.append(
+                    f"first-scene: '{asset_id}' unidentified_fallback_id '{unid_fb}' "
+                    f"must have visibility 'always'"
+                )
+        elif unid_fb is not None:
+            if not isinstance(unid_fb, str) or unid_fb not in by_id:
+                result.errors.append(
+                    f"first-scene: '{asset_id}' has dangling unidentified_fallback_id '{unid_fb}'"
+                )
 
     # Cycle detection (0=unvisited, 1=visiting, 2=visited)
     state: dict[str, int] = {}
@@ -328,6 +635,7 @@ def validate_first_scene(
 
     result.first_scene_count = len(by_id)
     result.first_scene_total_bytes = total_bytes
+    result.first_scene_timing_bytes = dict(sorted(timing_bytes.items()))
 
 
 def run_validation(
@@ -337,12 +645,26 @@ def run_validation(
     first_scene_path: pathlib.Path | None = None,
 ) -> ValidationResult:
     result = ValidationResult()
-    archive_map = validate_archive(assets_root, manifest_path, result)
+    archive_map, archive_resolved = validate_archive(assets_root, manifest_path, result)
     role_map: dict[str, str] = {}
+    resolved_role_map: dict[pathlib.Path, tuple[str, str]] = {}
+    derived_map: dict[str, dict[str, Any]] = {}
+    derived_resolved: dict[pathlib.Path, str] = {}
     if usage_path is not None:
-        role_map = validate_usage(usage_path, archive_map, result)
+        role_map, resolved_role_map, derived_map, derived_resolved = validate_usage(
+            assets_root, usage_path, archive_map, archive_resolved, result
+        )
     if first_scene_path is not None:
-        validate_first_scene(assets_root, first_scene_path, archive_map, role_map, result)
+        validate_first_scene(
+            assets_root,
+            first_scene_path,
+            archive_map,
+            role_map,
+            resolved_role_map,
+            derived_map,
+            derived_resolved,
+            result,
+        )
     return result
 
 
@@ -409,8 +731,10 @@ def main(argv: list[str] | None = None) -> int:
                     "archive_formats": result.archive_formats,
                     "archive_total_bytes": result.archive_total_bytes,
                     "role_counts": result.role_counts,
+                    "derived_count": result.derived_count,
                     "first_scene_count": result.first_scene_count,
                     "first_scene_total_bytes": result.first_scene_total_bytes,
+                    "first_scene_timing_bytes": result.first_scene_timing_bytes,
                     "errors": result.errors,
                 },
                 indent=2,
@@ -425,11 +749,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         if result.role_counts:
             role_str = ", ".join(f"{k}={v}" for k, v in result.role_counts.items())
-            print(f"Usage roles: {role_str}")
+            print(f"Usage roles: {role_str} (derived_artifacts={result.derived_count})")
         if result.first_scene_count:
+            timing_str = ", ".join(
+                f"{k}={v:,}B" for k, v in result.first_scene_timing_bytes.items()
+            )
             print(
                 f"First-scene runtime: {result.first_scene_count} assets, "
-                f"{result.first_scene_total_bytes:,} bytes"
+                f"{result.first_scene_total_bytes:,} bytes ({timing_str})"
             )
         if result.ok:
             print("STATUS: PASS (0 errors)")

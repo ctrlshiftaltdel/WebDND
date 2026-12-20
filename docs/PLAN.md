@@ -8,7 +8,7 @@
 
 - **设备与布局优先级**：保持**手机竖屏优先**（360–430 CSS px 基线，320 px 可用宽度无横向溢出，关键触控区 ≥44×44 CSS px）。竖屏采用「上方程序化 3D 舞台（约 45–52% 视口）+ 下方 2D 叙事/快捷行动/显式反应区 + 底部抽屉式 2D 角色/物品/法术面板」；桌面与横屏渐进增强为宽屏多栏工作台（左 3D 舞台 + 右 2D 交互与侧栏面板）。
 - **精美 2D 界面**：人物立绘/头像/角色卡、物品与装备背包、法术与技能栏、对话叙事与反应弹窗均采用精美 2D UI。视觉延续 [WEB-ASSET-STYLE.md](WEB-ASSET-STYLE.md)「山间观星台」写实奇幻风格（深靛蓝哑光底 `#1D263C`、蓝灰 `#52627A`、琥珀暖光 `#E5A356`、法术青 `#72DCEB`），复用 [images/web-assets/README.md](images/web-assets/README.md) 已有资产；其余 SRD 物品/法术/生物通过「分类图标 + 材质框兜底 + 重点专图按需追加」控制预生成资产规模。
-- **资产分类与首屏控量**：[images/web-assets/manifest.json](images/web-assets/manifest.json) 共含 334 份图像（约 210.4 MiB），包含高分辨率母版、历史截图与预览图，且部分 SVG 在工作区受 CRLF 影响导致校验值与清单不一致。Phase 0 须先固定 LF 换行并校验大小与 SHA-256，按**母版 / 参考 / 运行时 / 停用**四类标记用途，**仅将首场景所需的优化后运行时资源纳入首屏加载清单**。
+- **资产分类与首屏控量**：[images/web-assets/manifest.json](images/web-assets/manifest.json) 共含 334 份图像（约 210.4 MiB），Phase 0 已通过 `.gitattributes` 统一 LF 换行并完成全部 334 份文件的大小与 SHA-256 校验，按**母版 / 参考 / 运行时 / 停用**四类落盘 [asset-usage.json](images/web-assets/asset-usage.json)，并将首场景优化运行时资源收口至 [first-scene-manifest.json](images/web-assets/first-scene-manifest.json)（验收记录见 [Phase 0 验收报告](phases/phase-0-report.md)）。
 - **程序化 3D 行动/战斗舞台（减少预生成素材）**：直接消费 `crates/combat-sim` 的 3D 空间数据（5 英尺格坐标、高程 `z`/飞行高度、`terrain_volumes`、掩体、双态门、光照/遮蔽/水下标记、动态光源、6 种 AoE 与墙体几何、玩家视野战争迷雾，以及 ToTM 区域图），通过少量可复用 PBR 材质与 `InstancedMesh` 程序化生成战场，配合全程序化着色器/粒子法术特效与后端确定性点数驱动的 3D 骰子演出。
   - **镜头与可读性**：默认固定方向斜俯视镜头，允许有限旋转与缩放，确保占格、距离与目标选择始终清晰。
   - **区域模式（ToTM）**：使用分带表示相对位置，**不暗示精确格距**。
@@ -173,11 +173,11 @@ Agent 执行前请先读 [共用执行与验收指南](phases/README.md)，再�
 | [decisions/2026-11-30-web-transaction-authority-rfc.md](decisions/2026-11-30-web-transaction-authority-rfc.md) | **沿用（权威基线）** | SQLite WAL 唯一事务权威、`schema 1`、UUID v4 幂等、在线备份与 Linux ext4 准入依据（D-01–D-10） |
 | [archive/2026-12-20-PLAN-review.md](archive/2026-12-20-PLAN-review.md) | **已归档（已融合）** | 2026-12-20 路线图审查意见原文，全部核心建议已合入本文 |
 | [WEB-ASSET-STYLE.md](WEB-ASSET-STYLE.md) | **沿用** | 2D 写实奇幻视觉基准（「山间观星台」）、色板、导出格式与 24 px 图标规范 |
-| [images/web-assets/README.md](images/web-assets/README.md) | **沿用（待 Phase 0 分层）** | 334 份图像（约 210.4 MiB），Phase 0 按母版/参考/运行时/停用分类并校验 LF SHA-256 |
+| [images/web-assets/README.md](images/web-assets/README.md) | **沿用（Phase 0 已分层）** | 334 份图像（约 210.4 MiB），已完成 LF 校验、四类用途表 [asset-usage.json](images/web-assets/asset-usage.json) 与首屏清单 [first-scene-manifest.json](images/web-assets/first-scene-manifest.json)（见 [Phase 0 验收报告](phases/phase-0-report.md)） |
 | [web-p0-prototype/README.md](web-p0-prototype/README.md) | **沿用** | 手机竖屏 2D 容器尺寸、五大核心状态与触控热区（≥44×44 CSS px）基线 |
 | [DM-HARNESS-DESIGN.md](DM-HARNESS-DESIGN.md) | **沿用并扩展** | 六类自动化设置与「遭遇 > 场景 > 存档默认」三层优先级基线，Phase 3A 接入最小 Harness 硬约束 |
 | [WEB-MIGRATION-PLAN.md](WEB-MIGRATION-PLAN.md) | **参考基线** | 保留合成场景反应语义与两类故障窗口对照；Web 存储已按 RFC 切至 SQLite WAL `schema 1` |
-| [WEB-ASSET-PLAN.md](WEB-ASSET-PLAN.md) | **待同步更新** | 2D 界面/角色/物品/图标规划保留；原 P5 逐遭遇预画 2D 战术底图、地表过渡块与帧动画批次由程序化 3D 舞台替代（Phase 0 修编） |
+| [WEB-ASSET-PLAN.md](WEB-ASSET-PLAN.md) | **沿用（Phase 0 已修编）** | 2D 界面/角色/物品/图标规划保留；原 P5 逐遭遇预画 2D 战术底图、地表过渡块与帧动画批次已由程序化 3D 舞台替代（见 [Phase 0 验收报告](phases/phase-0-report.md)） |
 
 ## 8. 关键工程红线、核心回归矩阵与验收命令
 
