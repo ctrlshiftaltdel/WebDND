@@ -1446,6 +1446,37 @@ pub(super) fn resolve_named_entry(
     )
 }
 
+/// Read-only mirror of [`spend_action_with_tags`] for action-economy checks.
+pub(crate) fn can_spend_action_with_tags(
+    state: &EncounterState,
+    index: usize,
+    activation: Activation,
+    tags: &[String],
+) -> bool {
+    match activation {
+        Activation::Action => {
+            if !state.combatants[index].action_used {
+                return true;
+            }
+            if state.combatants[index].extra_actions == 0 {
+                return false;
+            }
+            !state.combatants[index]
+                .extra_action_exclude_tags
+                .iter()
+                .any(|excluded| tags.iter().any(|t| t.eq_ignore_ascii_case(excluded)))
+        }
+        Activation::Bonus => {
+            !has_flag(state, index, ConditionFlag::NoBonusActions)
+                && !state.combatants[index].bonus_action_used
+        }
+        Activation::Free => true,
+        Activation::Reaction | Activation::Passive | Activation::Legendary | Activation::Lair => {
+            false
+        }
+    }
+}
+
 pub(super) fn spend_action(
     state: &mut EncounterState,
     index: usize,
@@ -1550,6 +1581,24 @@ pub(super) fn attack_slots_used(state: &EncounterState, index: usize) -> u32 {
             .count(),
     )
     .unwrap_or(u32::MAX)
+}
+
+/// Read-only mirror of [`begin_attack_slots`] returning how many weapon-attack
+/// slots remain available this turn (including open Extra Attack slots or a
+/// fresh Attack action via `extra_actions`).
+pub(crate) fn remaining_attack_slots(state: &EncounterState, index: usize) -> u32 {
+    let total = 1u32.saturating_add(extra_attack_count(state, index));
+    let used = attack_slots_used(state, index);
+    if !state.combatants[index].action_used {
+        return total;
+    }
+    if used > 0 && used < total {
+        return total - used;
+    }
+    if state.combatants[index].extra_actions > 0 {
+        return total;
+    }
+    0
 }
 
 /// Starts or continues the Attack action and returns how many attacks remain.

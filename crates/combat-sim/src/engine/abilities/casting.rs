@@ -128,6 +128,21 @@ pub(crate) fn can_afford_ability(
         }
     }
 
+    if ability.slot_scale.is_some() {
+        let base_slot = ability.slot_level.unwrap_or(1).max(1);
+        let amount = cost.map_or(1, |c| c.amount.max(1));
+        return (base_slot..=9).any(|lvl| {
+            let eff = AbilityCost {
+                resource: format!("spell-slot-{lvl}"),
+                amount,
+                variable: false,
+                min_amount: None,
+            };
+            can_afford(state, actor, &eff)
+                && check_spell_turn(state, actor, ability, Some(&eff), false).is_ok()
+        });
+    }
+
     if let Some(cost) = cost {
         let needed = if cost.variable {
             cost.min_amount.unwrap_or(1) as i32

@@ -57,6 +57,11 @@ pub trait LogSink {
     /// Record structured post-mitigation damage settlement before HP clamping.
     #[doc(hidden)]
     fn record_damage(&mut self, _target: &str, _source: &str, _total: i32, _absorbed: i32) {}
+
+    /// Record structured healing settlement (raw rolled/modified heal and
+    /// actual HP regained after max-HP clamping).
+    #[doc(hidden)]
+    fn record_heal(&mut self, _target: &str, _source: &str, _raw: i32, _actual: i32) {}
 }
 
 impl LogSink for Vec<String> {
@@ -345,7 +350,10 @@ pub use abilities::*;
 pub(crate) use abilities::{can_afford_ability, is_self_source_area};
 pub use actions::*;
 pub use attack::*;
-pub(crate) use attack::{is_spell_attack, simple_attack_forecast_with_ability};
+pub(crate) use attack::{
+    can_spend_action_with_tags, is_spell_attack, remaining_attack_slots,
+    simple_attack_forecast_with_ability,
+};
 pub use concentration::*;
 pub use conditions::*;
 pub use damage::*;

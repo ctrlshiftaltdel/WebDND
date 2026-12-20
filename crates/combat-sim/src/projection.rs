@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::content::schema::{Activation, Cover, Light, Obscurement, ZoneTag};
+use crate::content::schema::{Cover, Light, Obscurement, ZoneTag};
 use crate::engine::{
     can_see, effective_light_at, is_incapacitated, locates_by_tremorsense, obscurement_at,
     parse_senses, Visibility,
@@ -1073,7 +1073,7 @@ fn compute_available_actions(
         if !c.is_active() || is_incapacitated(state, idx) {
             continue;
         }
-        if !c.action_used {
+        if crate::engine::remaining_attack_slots(state, idx) > 0 {
             if let Some(attacks) = &c.creature.attacks {
                 for atk in attacks {
                     actions.push(ProjectedAction {
@@ -1100,17 +1100,18 @@ fn compute_available_actions(
             if !seen_abilities.insert(ability_id.clone()) {
                 continue;
             }
-            let activation = resolved.ability.activation;
-            let econ_ok = match activation {
-                Activation::Action => !c.action_used,
-                Activation::Bonus => !c.bonus_action_used,
-                Activation::Free => true,
-                Activation::Reaction
-                | Activation::Passive
-                | Activation::Legendary
-                | Activation::Lair => false,
-            };
-            if !econ_ok {
+            let mut action_tags = resolved.ability.tags.clone();
+            if resolved.ability.spell.is_some()
+                && !action_tags.iter().any(|t| t.eq_ignore_ascii_case("magic"))
+            {
+                action_tags.push("magic".to_string());
+            }
+            if !crate::engine::can_spend_action_with_tags(
+                state,
+                idx,
+                resolved.ability.activation,
+                &action_tags,
+            ) {
                 continue;
             }
             if !crate::engine::can_afford_ability(state, idx, &resolved, entry) {
@@ -1684,7 +1685,11 @@ fn project_events(
                         }
                     }
                     Some(amount) if amount < 0 => {
-                        format!("{target} regains {} HP", -amount)
+                        if target_controlled {
+                            format!("{target} regains {} HP", -amount)
+                        } else {
+                            format!("{target} regains HP")
+                        }
                     }
                     _ => format!("{target} takes damage"),
                 }

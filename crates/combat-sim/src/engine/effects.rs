@@ -1235,10 +1235,12 @@ pub(super) fn apply_heal_effect(
     }
     amount = amount.max(0);
     let name = state.combatants[target].name.clone();
+    let source_name = state.combatants[context.actor].name.clone();
     let before = state.combatants[target].hp;
     let max_hp = effective_max_hp(state, target);
     state.combatants[target].hp = (before + amount).min(max_hp);
     let healed = state.combatants[target].hp - before;
+    log.record_heal(&name, &source_name, amount, healed);
     log.log(format_args!(
         "{name} regains {healed} HP ({base_detail} {})",
         terms.join(" ")

@@ -4071,3 +4071,611 @@ fn r3_reg4_available_actions_includes_upcastable_spells_when_higher_slots_remain
         "non-spell ability must disappear when ki is 0"
     );
 }
+
+// ============================================================================
+// PR #12 Round-4 Review Regression Tests (#1 – #3)
+// ============================================================================
+
+fn load_magic_missile_with_features(edition: &str) -> EncounterState {
+    let dir = temp_dir(&format!("mm-feat-{edition}"));
+    let manifest = dir.join("manifest.yaml");
+    std::fs::write(
+        &manifest,
+        format!(
+            "name: Phase1B MM Features {edition}\nruleset: \"{edition}\"\nlibrary: [library]\n"
+        ),
+    )
+    .unwrap();
+    let yaml = r#"rules:
+  dying_conditions: [unconscious]
+  concentration_condition: concentrating
+conditions:
+  - id: concentrating
+  - id: incapacitated
+    flags: [incapacitated]
+  - id: no-reactions
+    flags: [no_reactions]
+  - id: unconscious
+    implies: [incapacitated]
+    flags: [speed_zero]
+  - id: shielded
+    modifiers: [{applies: ac, effect: bonus, value: 5}]
+creatures:
+  - id: hero
+    name: Hero
+    kind: pc
+    side: party
+    ac: 14
+    hp: 40
+    speed: {walk: 30}
+    prof: 2
+    abilities: {str: 16, dex: 14, con: 12, int: 10, wis: 10, cha: 10}
+    resources: {spell-slot-1: {max: 2, recharge: long}}
+    attacks:
+      - {id: sword, name: Sword, kind: melee, ability: str, to_hit: 5, damage: [{dice: "1d8+3", type: slashing}], reach: 5}
+    actions:
+      - {ref: shield}
+  - id: source
+    name: Source
+    kind: monster
+    side: enemy
+    level: 5
+    ac: 12
+    hp: 30
+    speed: {walk: 30}
+    prof: 2
+    abilities: {str: 12, dex: 12, con: 12, int: 10, wis: 10, cha: 12}
+    resources: {spell-slot-1: {max: 2, recharge: long}}
+    attacks:
+      - {id: claw, name: Claw, kind: melee, ability: str, to_hit: 4, damage: [{dice: "1d6+2", type: slashing}], reach: 5}
+    features: [{ref: magic-missile}]
+scenes:
+  - id: zones
+    name: Zones
+    mode: zones
+    zones:
+      - {id: alpha}
+      - {id: beta}
+    edges:
+      - {a: alpha, b: beta, distance: 5}
+encounters:
+  - id: fight
+    scene: zones
+    party_zone: alpha
+    members:
+      - {creature: source, zone: beta}
+"#;
+    std::fs::write(dir.join("library/all.yaml"), yaml).unwrap();
+    let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/combat");
+    let registry = ContentSources {
+        campaign: Some(manifest),
+        libraries: vec![
+            rules.join("common"),
+            rules.join(edition).join("spells.yaml"),
+            rules.join(edition).join("features.yaml"),
+        ],
+        ..Default::default()
+    }
+    .load()
+    .expect("load rules with features");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut state = EncounterState::from_encounter(
+        registry,
+        &NewEncounter {
+            encounter: "fight".into(),
+            party: vec!["hero".into()],
+            party_zone: None,
+            adds: Vec::new(),
+            in_lair: false,
+        },
+    )
+    .expect("build encounter");
+    let source = state.find_index("Source").unwrap();
+    let hero = state.find_index("Hero").unwrap();
+    state.round = 1;
+    state.initiative = vec![source, hero];
+    state.turn = 0;
+    state
+}
+
+/// Round-4 Regression #1 (P1): Healing events must redact clamped enemy healing
+/// amounts so non-controlled observers cannot deduce an enemy's missing HP,
+/// while preserving exact chronological damage+heal events for controlled
+/// targets (instead of conflating them into net `hp_delta`).
+#[test]
+fn r4_reg1_heal_events_preserve_order_and_redact_enemy_missing_hp() {
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let controlled_source: BTreeSet<String> = ["Source".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    // --- Part A: Second Wind on 29/30 vs 28/30 Source ---
+    let mut hero_views_events = Vec::new();
+    for (start_hp, expected_actual) in [(29, 1), (28, 2)] {
+        let mut state = load_magic_missile_with_features("2024");
+        let src_idx = state.find_index("Source").unwrap();
+        state.combatants[src_idx].hp = start_hp;
+        let sw_entry: AbilityEntry =
+            serde_norway::from_str("{ref: second-wind}").expect("parse second-wind ref");
+        Arc::make_mut(&mut state.combatants[src_idx].creature)
+            .features
+            .get_or_insert_with(Vec::new)
+            .push(sw_entry);
+        state.combatants[src_idx].resources.insert(
+            "second-wind".into(),
+            combat_sim::state::ResourceState {
+                current: 1,
+                max: 1,
+                recharge: combat_sim::content::schema::Recharge::Short,
+                short_rest_regain: None,
+            },
+        );
+
+        let cast = MemoryCommand::Cast(default_cast("Source", "second-wind", vec![]));
+        let (next_state, events) =
+            match execute_command(&state, None, &cast, &ExecutionContext::seeded(3)) {
+                ExecutionOutcome::Settled {
+                    next_state, events, ..
+                } => (next_state, events),
+                other => panic!("start_hp={start_hp} expected Settled, got {other:?}"),
+            };
+        assert_eq!(hp(&next_state, "Source"), 30);
+
+        // Non-controlled Hero must NOT see "regains 1 HP" vs "regains 2 HP".
+        let hero_view = project_player_view(&PlayerViewInput {
+            state: &next_state,
+            controlled_combatants: controlled_hero.clone(),
+            identified_ids: ["source".to_string()].into_iter().collect(),
+            appearances: BTreeMap::new(),
+            known_facts: BTreeSet::new(),
+            last_observed: &empty_mem,
+            pending: None,
+            preview: None,
+            events: &events,
+        });
+        assert!(
+            hero_view
+                .events
+                .iter()
+                .any(|e| e.kind == "damage" && e.detail == "Source regains HP"),
+            "non-controlled observer must see redacted heal text: {:?}",
+            hero_view.events
+        );
+        hero_views_events.push(hero_view.events);
+
+        // Source's own controller STILL sees exact actual HP regained.
+        let source_view = project_player_view(&PlayerViewInput {
+            state: &next_state,
+            controlled_combatants: controlled_source.clone(),
+            identified_ids: BTreeSet::new(),
+            appearances: BTreeMap::new(),
+            known_facts: BTreeSet::new(),
+            last_observed: &empty_mem,
+            pending: None,
+            preview: None,
+            events: &events,
+        });
+        let expected_ctrl = format!("Source regains {expected_actual} HP");
+        assert!(
+            source_view
+                .events
+                .iter()
+                .any(|e| e.kind == "damage" && e.detail == expected_ctrl),
+            "controlled target must see exact regained HP `{expected_ctrl}`: {:?}",
+            source_view.events
+        );
+    }
+    assert_eq!(
+        hero_views_events[0], hero_views_events[1],
+        "Hero's projected events for 29/30 vs 28/30 enemy heal must be identical"
+    );
+
+    // --- Part B: Mixed damage (4 force) then heal (6 HP) on 20/30 Source ---
+    let mut mixed_state = load_magic_missile_state("2024");
+    let src_idx = mixed_state.find_index("Source").unwrap();
+    mixed_state.combatants[src_idx].hp = 20;
+    let blood_mend: Ability = serde_norway::from_str(
+        r#"id: blood-mend
+name: Blood Mend
+activation: action
+target: {type: self}
+effects:
+  - damage: {dice: "4", type: force}
+  - heal: {dice: "6", to: self}
+"#,
+    )
+    .expect("parse blood-mend");
+    Arc::make_mut(&mut mixed_state.combatants[src_idx].creature)
+        .features
+        .get_or_insert_with(Vec::new)
+        .push(AbilityEntry::Inline(Box::new(blood_mend)));
+
+    let cast_mixed = MemoryCommand::Cast(default_cast("Source", "blood-mend", vec![]));
+    let (mixed_next, mixed_deltas, mixed_events) = match execute_command(
+        &mixed_state,
+        None,
+        &cast_mixed,
+        &ExecutionContext::seeded(3),
+    ) {
+        ExecutionOutcome::Settled {
+            next_state,
+            resource_deltas,
+            events,
+            ..
+        } => (next_state, resource_deltas, events),
+        other => panic!("blood-mend expected Settled, got {other:?}"),
+    };
+    assert_eq!(hp(&mixed_next, "Source"), 22);
+    let src_delta = mixed_deltas
+        .iter()
+        .find(|d| d.combatant == "Source")
+        .unwrap();
+    assert_eq!(
+        src_delta.hp_delta, 2,
+        "ResourceDelta preserves net +2 HP delta"
+    );
+
+    // Structured events preserve chronological order: damage 4, then heal 6.
+    let hp_events: Vec<Option<i32>> = mixed_events
+        .iter()
+        .filter(|e| e.kind == CombatEventKind::Damage)
+        .map(|e| e.amount)
+        .collect();
+    assert_eq!(
+        hp_events,
+        vec![Some(4), Some(-6)],
+        "mixed damage+heal must emit chronological [4, -6], not net delta: {mixed_events:?}"
+    );
+
+    let source_mixed_view = project_player_view(&PlayerViewInput {
+        state: &mixed_next,
+        controlled_combatants: controlled_source,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &mixed_events,
+    });
+    let ctrl_details: Vec<&str> = source_mixed_view
+        .events
+        .iter()
+        .map(|e| e.detail.as_str())
+        .collect();
+    assert_eq!(
+        ctrl_details,
+        vec![
+            "Source casts blood-mend",
+            "Source takes 4 damage",
+            "Source regains 6 HP",
+        ]
+    );
+
+    let hero_mixed_view = project_player_view(&PlayerViewInput {
+        state: &mixed_next,
+        controlled_combatants: controlled_hero,
+        identified_ids: ["source".to_string()].into_iter().collect(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &mixed_events,
+    });
+    let hero_details: Vec<&str> = hero_mixed_view
+        .events
+        .iter()
+        .map(|e| e.detail.as_str())
+        .collect();
+    assert_eq!(
+        hero_details,
+        vec![
+            "Source casts blood-mend",
+            "Source takes 4 damage",
+            "Source regains HP",
+        ]
+    );
+}
+
+/// Round-4 Regression #2 (P2): Paladin `slot_scale` abilities (`divine-smite`
+/// in 2014, `paladin-smite` in 2024) must appear in `available_actions` whenever
+/// any legal higher-level spell slot (`base_slot..=9`) remains (even above
+/// `max_slot_level` which only caps damage scaling), and disappear when all
+/// legal slots are 0.
+#[test]
+fn r4_reg2_available_actions_includes_slot_scale_abilities_when_higher_slots_remain() {
+    let controlled_source: BTreeSet<String> = ["Source".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    for (edition, ability_id) in [("2014", "divine-smite"), ("2024", "paladin-smite")] {
+        let mut state = load_magic_missile_with_features(edition);
+        let src_idx = state.find_index("Source").unwrap();
+        let smite_entry: AbilityEntry =
+            serde_norway::from_str(&format!("{{ref: {ability_id}}}")).expect("parse smite ref");
+        Arc::make_mut(&mut state.combatants[src_idx].creature)
+            .features
+            .get_or_insert_with(Vec::new)
+            .push(smite_entry);
+
+        // 1. spell-slot-1 = 0, spell-slot-2 = 2 -> ability_id must be listed & castable at slot 2.
+        state.combatants[src_idx]
+            .resources
+            .get_mut("spell-slot-1")
+            .unwrap()
+            .current = 0;
+        state.combatants[src_idx].resources.insert(
+            "spell-slot-2".into(),
+            combat_sim::state::ResourceState {
+                current: 2,
+                max: 2,
+                recharge: combat_sim::content::schema::Recharge::Long,
+                short_rest_regain: None,
+            },
+        );
+
+        let view_slot2 = project_player_view(&PlayerViewInput {
+            state: &state,
+            controlled_combatants: controlled_source.clone(),
+            identified_ids: BTreeSet::new(),
+            appearances: BTreeMap::new(),
+            known_facts: BTreeSet::new(),
+            last_observed: &empty_mem,
+            pending: None,
+            preview: None,
+            events: &[],
+        });
+        assert!(
+            view_slot2
+                .available_actions
+                .iter()
+                .any(|a| a.id == ability_id && a.kind == "ability"),
+            "{edition}: `{ability_id}` must appear when spell-slot-2 = 2: {:?}",
+            view_slot2.available_actions
+        );
+
+        let mut cast_slot2 = default_cast("Source", ability_id, vec!["Hero"]);
+        cast_slot2.slot = Some(2);
+        match execute_command(
+            &state,
+            None,
+            &MemoryCommand::Cast(cast_slot2),
+            &ExecutionContext::seeded(3),
+        ) {
+            ExecutionOutcome::Settled { next_state, .. } => {
+                let rem = next_state.combatants[src_idx]
+                    .resources
+                    .get("spell-slot-2")
+                    .unwrap()
+                    .current;
+                assert_eq!(
+                    rem, 1,
+                    "{edition}: casting {ability_id} at slot 2 spends slot-2"
+                );
+            }
+            other => panic!("{edition}: casting {ability_id} at slot 2 must settle, got {other:?}"),
+        }
+
+        // 2. Only spell-slot-6 = 1 remains (above max_slot_level=5 scaling cap) -> still listed & castable.
+        state.combatants[src_idx]
+            .resources
+            .get_mut("spell-slot-2")
+            .unwrap()
+            .current = 0;
+        state.combatants[src_idx].resources.insert(
+            "spell-slot-6".into(),
+            combat_sim::state::ResourceState {
+                current: 1,
+                max: 1,
+                recharge: combat_sim::content::schema::Recharge::Long,
+                short_rest_regain: None,
+            },
+        );
+        let view_slot6 = project_player_view(&PlayerViewInput {
+            state: &state,
+            controlled_combatants: controlled_source.clone(),
+            identified_ids: BTreeSet::new(),
+            appearances: BTreeMap::new(),
+            known_facts: BTreeSet::new(),
+            last_observed: &empty_mem,
+            pending: None,
+            preview: None,
+            events: &[],
+        });
+        assert!(
+            view_slot6
+                .available_actions
+                .iter()
+                .any(|a| a.id == ability_id && a.kind == "ability"),
+            "{edition}: `{ability_id}` must appear when spell-slot-6 = 1: {:?}",
+            view_slot6.available_actions
+        );
+
+        let mut cast_slot6 = default_cast("Source", ability_id, vec!["Hero"]);
+        cast_slot6.slot = Some(6);
+        match execute_command(
+            &state,
+            None,
+            &MemoryCommand::Cast(cast_slot6),
+            &ExecutionContext::seeded(3),
+        ) {
+            ExecutionOutcome::Settled { next_state, .. } => {
+                let rem = next_state.combatants[src_idx]
+                    .resources
+                    .get("spell-slot-6")
+                    .unwrap()
+                    .current;
+                assert_eq!(
+                    rem, 0,
+                    "{edition}: casting {ability_id} at slot 6 spends slot-6"
+                );
+            }
+            other => panic!("{edition}: casting {ability_id} at slot 6 must settle, got {other:?}"),
+        }
+
+        // 3. All legal slots exhausted -> ability_id disappears.
+        state.combatants[src_idx]
+            .resources
+            .get_mut("spell-slot-6")
+            .unwrap()
+            .current = 0;
+        let view_empty = project_player_view(&PlayerViewInput {
+            state: &state,
+            controlled_combatants: controlled_source.clone(),
+            identified_ids: BTreeSet::new(),
+            appearances: BTreeMap::new(),
+            known_facts: BTreeSet::new(),
+            last_observed: &empty_mem,
+            pending: None,
+            preview: None,
+            events: &[],
+        });
+        assert!(
+            !view_empty
+                .available_actions
+                .iter()
+                .any(|a| a.id == ability_id),
+            "{edition}: `{ability_id}` must disappear when all legal slots are 0: {:?}",
+            view_empty.available_actions
+        );
+    }
+}
+
+/// Round-4 Regression #3 (P2): `available_actions` must keep weapon attacks
+/// listed while Extra Attack slots remain after `one = true`, hide them once
+/// all Attack slots are spent, and respect `extra_actions` +
+/// `extra_action_exclude_tags` (e.g., 2024 Action Surge excluding magic/spells).
+#[test]
+fn r4_reg3_available_actions_preserves_remaining_extra_attacks_and_extra_action_tag_limits() {
+    let mut state = load_magic_missile_state("2024");
+    state.turn = 1; // Hero's turn
+    let controlled_hero: BTreeSet<String> = ["Hero".to_string()].into_iter().collect();
+    let empty_mem = PlayerObservationMemory::default();
+
+    let hero_idx = state.find_index("Hero").unwrap();
+    let hero_creature = Arc::make_mut(&mut state.combatants[hero_idx].creature);
+    hero_creature.extra_attacks = Some(1);
+    let mm_entry: AbilityEntry =
+        serde_norway::from_str("{ref: magic-missile}").expect("parse magic-missile ref");
+    hero_creature
+        .features
+        .get_or_insert_with(Vec::new)
+        .push(mm_entry);
+    let battle_cry: Ability = serde_norway::from_str(
+        "id: battle-cry\nname: Battle Cry\nactivation: action\ntarget: {type: self}\n",
+    )
+    .expect("parse battle-cry");
+    hero_creature
+        .features
+        .get_or_insert_with(Vec::new)
+        .push(AbilityEntry::Inline(Box::new(battle_cry)));
+
+    // 1. First single attack (one = true) -> Settled, 1 Attack slot still open.
+    let mut one_atk = default_attack("Hero", "Source", Some("sword"));
+    one_atk.one = true;
+    let cmd = MemoryCommand::Attack(one_atk);
+
+    let after_first = match execute_command(&state, None, &cmd, &ExecutionContext::seeded(3)) {
+        ExecutionOutcome::Settled { next_state, .. } => next_state,
+        other => panic!("1st single attack must settle, got {other:?}"),
+    };
+    let view_after_first = project_player_view(&PlayerViewInput {
+        state: &after_first,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(
+        view_after_first
+            .available_actions
+            .iter()
+            .any(|a| a.id == "sword" && a.kind == "attack"),
+        "sword must remain in available_actions while Extra Attack slot is open: {:?}",
+        view_after_first.available_actions
+    );
+    assert!(
+        !view_after_first
+            .available_actions
+            .iter()
+            .any(|a| a.id == "magic-missile" || a.id == "battle-cry"),
+        "normal Action abilities must not remain available once action_used is true: {:?}",
+        view_after_first.available_actions
+    );
+
+    // 2. Second single attack -> Settled, all Attack slots exhausted -> available_actions empty.
+    let after_second = match execute_command(&after_first, None, &cmd, &ExecutionContext::seeded(3))
+    {
+        ExecutionOutcome::Settled { next_state, .. } => next_state,
+        other => panic!("2nd single attack must settle, got {other:?}"),
+    };
+    let view_after_second = project_player_view(&PlayerViewInput {
+        state: &after_second,
+        controlled_combatants: controlled_hero.clone(),
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(
+        view_after_second.available_actions.is_empty(),
+        "available_actions must be empty once all Attack slots are spent: {:?}",
+        view_after_second.available_actions
+    );
+
+    // 3. Third single attack -> Rejected.
+    match execute_command(&after_second, None, &cmd, &ExecutionContext::seeded(3)) {
+        ExecutionOutcome::Rejected {
+            reason: RejectionReason::RuleRefused { .. },
+        } => {}
+        other => panic!("3rd single attack must be rejected with RuleRefused, got {other:?}"),
+    }
+
+    // 4. Grant 2024 Action Surge (extra_actions = 1, exclude_tags = ["magic", "spell"]):
+    //    sword + battle-cry become available again, while spell magic-missile stays hidden.
+    let mut surged = (*after_second).clone();
+    surged.combatants[hero_idx].extra_actions = 1;
+    surged.combatants[hero_idx].extra_action_exclude_tags = vec!["magic".into(), "spell".into()];
+    let view_surged = project_player_view(&PlayerViewInput {
+        state: &surged,
+        controlled_combatants: controlled_hero,
+        identified_ids: BTreeSet::new(),
+        appearances: BTreeMap::new(),
+        known_facts: BTreeSet::new(),
+        last_observed: &empty_mem,
+        pending: None,
+        preview: None,
+        events: &[],
+    });
+    assert!(
+        view_surged
+            .available_actions
+            .iter()
+            .any(|a| a.id == "sword" && a.kind == "attack"),
+        "Action Surge must re-enable weapon attacks: {:?}",
+        view_surged.available_actions
+    );
+    assert!(
+        view_surged
+            .available_actions
+            .iter()
+            .any(|a| a.id == "battle-cry" && a.kind == "ability"),
+        "Action Surge must allow non-magic Action abilities: {:?}",
+        view_surged.available_actions
+    );
+    assert!(
+        !view_surged
+            .available_actions
+            .iter()
+            .any(|a| a.id == "magic-missile"),
+        "Action Surge with magic/spell exclusion must keep spells hidden: {:?}",
+        view_surged.available_actions
+    );
+}

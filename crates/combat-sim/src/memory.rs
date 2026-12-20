@@ -489,19 +489,35 @@ struct ReplayRulings {
     disadvantage: bool,
 }
 
-/// Structured damage record captured at engine settlement before HP clamping.
+/// Structured damage or healing record captured in chronological order at
+/// engine settlement before HP clamping / net-delta aggregation.
 #[derive(Debug, Clone)]
-struct RecordedDamage {
-    target: String,
-    source: String,
-    total: i32,
-    absorbed: i32,
+enum RecordedHpEvent {
+    Damage {
+        target: String,
+        source: String,
+        total: i32,
+        absorbed: i32,
+    },
+    Heal {
+        target: String,
+        source: String,
+        actual: i32,
+    },
+}
+
+impl RecordedHpEvent {
+    fn target(&self) -> &str {
+        match self {
+            Self::Damage { target, .. } | Self::Heal { target, .. } => target,
+        }
+    }
 }
 
 #[derive(Default)]
 struct MemoryLogSink {
     lines: Vec<String>,
-    damages: Vec<RecordedDamage>,
+    hp_events: Vec<RecordedHpEvent>,
 }
 
 impl LogSink for MemoryLogSink {
@@ -515,11 +531,21 @@ impl LogSink for MemoryLogSink {
 
     fn record_damage(&mut self, target: &str, source: &str, total: i32, absorbed: i32) {
         if total > 0 {
-            self.damages.push(RecordedDamage {
+            self.hp_events.push(RecordedHpEvent::Damage {
                 target: target.to_string(),
                 source: source.to_string(),
                 total,
                 absorbed,
+            });
+        }
+    }
+
+    fn record_heal(&mut self, target: &str, source: &str, _raw: i32, actual: i32) {
+        if actual > 0 {
+            self.hp_events.push(RecordedHpEvent::Heal {
+                target: target.to_string(),
+                source: source.to_string(),
+                actual,
             });
         }
     }
@@ -737,7 +763,7 @@ fn run_with_replay(
         command,
         &choices,
         &resource_deltas,
-        &sink.damages,
+        &sink.hp_events,
         &sink.lines,
     );
     let dice_rolls = all_rolls.into_iter().map(Into::into).collect();
@@ -986,7 +1012,7 @@ fn build_events(
     command: &MemoryCommand,
     choices: &[RecordedReactionAnswer],
     resource_deltas: &[ResourceDelta],
-    recorded_damages: &[RecordedDamage],
+    recorded_hp_events: &[RecordedHpEvent],
     lines: &[String],
 ) -> Vec<CombatEvent> {
     let mut events = Vec::new();
@@ -1067,47 +1093,77 @@ fn build_events(
         });
     }
 
-    // 3a. Structured damage recorded directly at engine settlement before HP
-    //     clamping (so lethal overkill reports actual damage without leaking
-    //     the target's exact remaining HP, and projection can redact enemy
-    //     temp-HP absorption).
-    for dmg in recorded_damages {
-        let detail = if dmg.absorbed >= dmg.total && dmg.absorbed > 0 {
-            format!(
-                "{} takes {} damage (absorbed by temporary HP)",
-                dmg.target, dmg.total
-            )
-        } else if dmg.absorbed > 0 {
-            format!(
-                "{} takes {} damage ({} absorbed by temporary HP)",
-                dmg.target, dmg.total, dmg.absorbed
-            )
-        } else {
-            format!("{} takes {} damage", dmg.target, dmg.total)
-        };
-        let actor = (!dmg.source.is_empty())
-            .then(|| dmg.source.clone())
-            .or_else(|| primary_actor.clone());
-        events.push(CombatEvent {
-            kind: CombatEventKind::Damage,
-            actor,
-            target: Some(dmg.target.clone()),
-            ability: primary_ability.clone(),
-            amount: Some(dmg.total),
-            temp_hp_absorbed: (dmg.absorbed > 0).then_some(dmg.absorbed),
-            condition: None,
-            condition_added: None,
-            reaction_taken: None,
-            detail,
-            is_public: true,
-            actor_only: false,
-        });
+    // 3a. Structured damage and healing recorded chronologically at engine
+    //     settlement (so lethal overkill reports actual damage without leaking
+    //     the target's exact remaining HP, mixed damage+heal actions preserve
+    //     each step instead of net HP delta, and projection can redact enemy
+    //     temp-HP absorption and clamped enemy healing amounts).
+    for hp_event in recorded_hp_events {
+        match hp_event {
+            RecordedHpEvent::Damage {
+                target,
+                source,
+                total,
+                absorbed,
+            } => {
+                let detail = if *absorbed >= *total && *absorbed > 0 {
+                    format!("{target} takes {total} damage (absorbed by temporary HP)")
+                } else if *absorbed > 0 {
+                    format!("{target} takes {total} damage ({absorbed} absorbed by temporary HP)")
+                } else {
+                    format!("{target} takes {total} damage")
+                };
+                let actor = (!source.is_empty())
+                    .then(|| source.clone())
+                    .or_else(|| primary_actor.clone());
+                events.push(CombatEvent {
+                    kind: CombatEventKind::Damage,
+                    actor,
+                    target: Some(target.clone()),
+                    ability: primary_ability.clone(),
+                    amount: Some(*total),
+                    temp_hp_absorbed: (*absorbed > 0).then_some(*absorbed),
+                    condition: None,
+                    condition_added: None,
+                    reaction_taken: None,
+                    detail,
+                    is_public: true,
+                    actor_only: false,
+                });
+            }
+            RecordedHpEvent::Heal {
+                target,
+                source,
+                actual,
+            } => {
+                let actor = (!source.is_empty())
+                    .then(|| source.clone())
+                    .or_else(|| primary_actor.clone());
+                events.push(CombatEvent {
+                    kind: CombatEventKind::Damage,
+                    actor,
+                    target: Some(target.clone()),
+                    ability: primary_ability.clone(),
+                    amount: Some(-*actual),
+                    temp_hp_absorbed: None,
+                    condition: None,
+                    condition_added: None,
+                    reaction_taken: None,
+                    detail: format!("{target} regains {actual} HP"),
+                    is_public: true,
+                    actor_only: false,
+                });
+            }
+        }
     }
 
-    // 3b. Per-target fallback damage (for non-roll HP reductions), healing, and
-    //     condition changes; resource pool spends remain server-internal.
+    // 3b. Per-target fallback for non-roll HP changes (when no structured HP
+    //     event was recorded for that target) and condition changes; resource
+    //     pool spends remain server-internal.
     for delta in resource_deltas {
-        let recorded_for_target = recorded_damages.iter().any(|d| d.target == delta.combatant);
+        let recorded_for_target = recorded_hp_events
+            .iter()
+            .any(|ev| ev.target() == delta.combatant);
         let hp_lost = (-delta.hp_delta).max(0);
         let temp_lost = (-delta.temp_hp_delta).max(0);
         let total_damage = hp_lost + temp_lost;
@@ -1139,7 +1195,7 @@ fn build_events(
                 is_public: true,
                 actor_only: false,
             });
-        } else if delta.hp_delta > 0 {
+        } else if !recorded_for_target && delta.hp_delta > 0 {
             events.push(CombatEvent {
                 kind: CombatEventKind::Damage,
                 actor: primary_actor.clone(),
