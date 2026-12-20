@@ -24,3 +24,7 @@ saves/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Local temporary & OS metadata files
+temp/
+.DS_Store

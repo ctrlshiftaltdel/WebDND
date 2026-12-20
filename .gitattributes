@@ -1,0 +1,40 @@
+# Normalize text files to LF across platforms
+* text=auto eol=lf
+
+# Explicit text formats (including SVG, which is XML text and hashed in manifest.json)
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.py text eol=lf
+*.svg text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.sh text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Explicit binary formats (preserve raw bytes)
+*.png binary
+*.webp binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff2 binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.glb binary
+*.pdf binary
+*.zip binary
+*.db binary
