@@ -589,9 +589,17 @@ fn evaluate_morale_for(
         log,
     ) {
         Ok(()) => {
-            if log.enabled() {
+            if state.combatants[index].has_condition(&state.content, broken_id) {
+                if log.enabled() {
+                    log.log(format_args!(
+                        "[MORALE] {name} ({reason}): {} save {} vs DC {dc} — FAIL; morale broken (seeks to flee or surrender)",
+                        ability.as_str().to_ascii_uppercase(),
+                        roll.text()
+                    ));
+                }
+            } else if log.enabled() {
                 log.log(format_args!(
-                    "[MORALE] {name} ({reason}): {} save {} vs DC {dc} — FAIL; morale broken (seeks to flee or surrender)",
+                    "[MORALE] {name} ({reason}): {} save {} vs DC {dc} — FAIL, but immune to `{broken_id}` (morale unbroken)",
                     ability.as_str().to_ascii_uppercase(),
                     roll.text()
                 ));

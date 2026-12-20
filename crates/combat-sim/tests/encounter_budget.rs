@@ -1026,3 +1026,102 @@ fn cli_budget_text_json_combined_readonly_and_errors_with_synthetic_overlay() {
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn high_precision_multiplier_text_and_json_match_computed_adjusted_xp() {
+    let mut rules = synthetic_thresholds_rules();
+    rules
+        .multipliers
+        .as_mut()
+        .expect("synthetic thresholds multipliers")
+        .steps[2] = 1.03125;
+
+    let mut reg = load_edition("2014");
+    reg.rules.encounter_budget = Some(rules.clone());
+    let check_report = content::check(&reg);
+    let errors: Vec<String> = check_report.errors().map(|e| e.message.clone()).collect();
+    assert!(
+        errors.is_empty(),
+        "high-precision multiplier rules should pass content check: {errors:?}"
+    );
+
+    let report = evaluate_budget(
+        &reg,
+        &BudgetRequest {
+            party_levels: vec![5, 5, 5, 5],
+            monsters: vec![],
+            crs: vec![CrSpec {
+                cr: "20".into(),
+                count: 3,
+            }],
+        },
+    )
+    .expect("evaluate high-precision multiplier");
+    assert_eq!(report.raw_xp, 6000);
+    assert_eq!(report.adjusted_xp, 6188);
+    let mult = report.multiplier.as_ref().expect("multiplier");
+    assert_eq!(mult.base, 1.03125);
+    assert_eq!(mult.effective, 1.03125);
+
+    let rendered = format_budget_report(&report);
+    assert!(
+        rendered.contains("Multiplier: x1.03125 (base x1.03125, 3 monster(s))"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Adjusted XP: 6188 XP"), "{rendered}");
+
+    // Cross-check CLI text and JSON output with the same synthetic overlay.
+    let lib_str = combat_lib_root().to_string_lossy().into_owned();
+    let tmp_root = std::env::temp_dir().join(format!(
+        "combat-sim-budget-prec-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let overlay = write_synthetic_overlay(&tmp_root.join("ov14-prec"), &rules);
+    let ov_str = overlay.to_string_lossy().into_owned();
+
+    let out_text = run_cli(
+        &[
+            "--rules", "2014", "--lib", &lib_str, "--lib", &ov_str, "budget", "--party", "5,5,5,5",
+            "--cr", "20:3",
+        ],
+        None,
+    );
+    assert!(
+        out_text.status.success(),
+        "cli text failed: {}",
+        String::from_utf8_lossy(&out_text.stderr)
+    );
+    let text = String::from_utf8_lossy(&out_text.stdout);
+    assert!(
+        text.contains("Multiplier: x1.03125 (base x1.03125, 3 monster(s))"),
+        "{text}"
+    );
+    assert!(text.contains("Adjusted XP: 6188 XP"), "{text}");
+
+    let out_json = run_cli(
+        &[
+            "--rules", "2014", "--lib", &lib_str, "--lib", &ov_str, "budget", "--party", "5,5,5,5",
+            "--cr", "20:3", "--json",
+        ],
+        None,
+    );
+    assert!(
+        out_json.status.success(),
+        "cli json failed: {}",
+        String::from_utf8_lossy(&out_json.stderr)
+    );
+    let parsed: BudgetReport =
+        serde_json::from_slice(&out_json.stdout).expect("valid high-precision json");
+    let parsed_mult = parsed.multiplier.expect("json multiplier");
+    assert_eq!(parsed_mult.base, 1.03125);
+    assert_eq!(parsed_mult.effective, 1.03125);
+    assert_eq!(parsed.raw_xp, 6000);
+    assert_eq!(parsed.adjusted_xp, 6188);
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}

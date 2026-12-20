@@ -728,6 +728,121 @@ fn morale_leader_down_and_half_side_down_trigger_remaining_minions() {
     );
 }
 
+#[test]
+fn morale_condition_immunity_does_not_announce_broken_or_trigger_retreat() {
+    let opts = EncounterOptions {
+        morale: true,
+        ..Default::default()
+    };
+
+    // Case 1: Innate creature condition immunity to `morale-broken`.
+    let mut reg_innate = base_registry(false);
+    let mut immune_grunt = reg_innate
+        .creatures
+        .get("grunt")
+        .expect("grunt exists")
+        .clone();
+    immune_grunt.condition_immunities = Some(vec!["morale-broken".to_string()]);
+    reg_innate
+        .creatures
+        .insert("grunt".to_string(), immune_grunt, source());
+    let mut state_innate = build_state(reg_innate, &["hero-a"], &[], opts);
+    let mut log_innate = Vec::new();
+    engine::damage(
+        &mut state_innate,
+        "Grunt",
+        "10",
+        Some("slashing"),
+        false,
+        &mut ScriptedRng::new(&[3]),
+        &mut log_innate,
+    )
+    .expect("damage succeeds");
+    let grunt_idx = state_innate.find_index("Grunt").unwrap();
+    assert!(
+        !engine::is_morale_broken(&state_innate, grunt_idx),
+        "innately immune Grunt must not be morale-broken: {log_innate:?}"
+    );
+    assert!(
+        state_innate.morale.bloodied_checked.contains("Grunt"),
+        "completed morale save against immune target should record bloodied_checked"
+    );
+    assert!(
+        !log_innate.iter().any(|l| l.contains("FAIL; morale broken")),
+        "must not falsely announce morale broken when immune: {log_innate:?}"
+    );
+    assert!(
+        log_innate
+            .iter()
+            .any(|l| l.contains("Grunt is immune to morale-broken")),
+        "expected immunity log line: {log_innate:?}"
+    );
+    begin_turn(&mut state_innate, "Grunt");
+    let ai_innate = Ai::prepare_with(&state_innate, AiStrategy::Utility);
+    let plan_innate = ai_innate.preview_turn(&state_innate).expect("utility plan");
+    assert_ne!(
+        plan_innate.profile.role,
+        BehaviourRole::Retreat,
+        "immune Grunt must not switch to Retreat"
+    );
+
+    // Case 2: Condition-granted immunity to `morale-broken`.
+    let mut reg_granted = base_registry(false);
+    insert_condition(
+        &mut reg_granted,
+        json!({
+            "id": "steadfast-ward",
+            "immune_conditions": ["morale-broken"]
+        }),
+    );
+    let mut state_granted = build_state(reg_granted, &["hero-a"], &[], opts);
+    let grunt_idx = state_granted.find_index("Grunt").unwrap();
+    state_granted.combatants[grunt_idx]
+        .conditions
+        .push(serde_json::from_value(json!({"condition": "steadfast-ward"})).unwrap());
+    let mut log_granted = Vec::new();
+    engine::damage(
+        &mut state_granted,
+        "Grunt",
+        "10",
+        Some("slashing"),
+        false,
+        &mut ScriptedRng::new(&[3]),
+        &mut log_granted,
+    )
+    .expect("damage succeeds");
+    assert!(
+        !engine::is_morale_broken(&state_granted, grunt_idx),
+        "condition-immune Grunt must not be morale-broken: {log_granted:?}"
+    );
+    assert!(
+        state_granted.morale.bloodied_checked.contains("Grunt"),
+        "completed morale save against condition-immune target should record bloodied_checked"
+    );
+    assert!(
+        !log_granted
+            .iter()
+            .any(|l| l.contains("FAIL; morale broken")),
+        "must not falsely announce morale broken when condition-immune: {log_granted:?}"
+    );
+    assert!(
+        log_granted
+            .iter()
+            .any(|l| l.contains("Grunt is immune to morale-broken (steadfast-ward)")),
+        "expected condition-granted immunity log line: {log_granted:?}"
+    );
+    begin_turn(&mut state_granted, "Grunt");
+    let ai_granted = Ai::prepare_with(&state_granted, AiStrategy::Utility);
+    let plan_granted = ai_granted
+        .preview_turn(&state_granted)
+        .expect("utility plan");
+    assert_ne!(
+        plan_granted.profile.role,
+        BehaviourRole::Retreat,
+        "condition-immune Grunt must not switch to Retreat"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 4. Spell Points (Option A — engine slot-cost + 6th-9th gate + Pact separation)
 // ---------------------------------------------------------------------------

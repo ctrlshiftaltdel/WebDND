@@ -508,12 +508,11 @@ fn classify_difficulty(
 }
 
 fn format_multiplier(value: f64) -> String {
-    let formatted = format!("{value:.4}");
-    let trimmed = formatted.trim_end_matches('0');
-    if trimmed.ends_with('.') {
-        format!("{trimmed}0")
+    let normalized = if value == 0.0 { 0.0 } else { value };
+    if normalized.is_finite() && normalized.fract() == 0.0 {
+        format!("{normalized:.1}")
     } else {
-        trimmed.to_string()
+        normalized.to_string()
     }
 }
 

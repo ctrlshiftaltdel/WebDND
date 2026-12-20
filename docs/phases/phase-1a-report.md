@@ -27,7 +27,7 @@
 | --- | --- | --- | --- |
 | 默认规则库探测 | `crates/combat-sim/src/content/loader.rs` | `default_combat_library()` 优先探测 `rules/combat`，再回退 `Rules/combat`、`LetsPlay/Rules/combat` | `encounter_budget` 无 `--lib` 自动探测 `content check` |
 | 夹具目录路径 | `crates/combat-sim/tests/forms_env.rs` | `tools/combat-sim/tests/fixtures/rulesets` → `crates/combat-sim/tests/fixtures/rulesets` | `forms_env`（14 passed） |
-| 通用引擎原创夹具与去 DMG 回退 | `crates/combat-sim/src/engine/optional_rules.rs`、`content/schema/rules.rs`、`budget.rs`、`cli/simulate.rs`、`cli.rs`、`tests/feats_and_balance.rs`、`tests/encounter_budget.rs`、`tests/optional_rules.rs` | 移除硬编码 DMG System Shock / Spell Points 回退表与 DMG p.249 AoE 归属（改为原创几何 ToTM 启发式）；缺表巨额伤害与缺状态士气均在掷骰与消费触发前跳过且不消耗 RNG；`budget.rs` 倍率文本保留有效精度（`x1.25` 与 JSON 一致）；遭遇预算与可选规则测试改用完全独立的原创合成夹具（不同 CR→XP、倍率、区间与 3 档合成冲击表），移除 `encounter_budget.rs` 跳过分支并补充双版默认库负例与不耗骰断言 | `feats_and_balance`（9 passed）、`encounter_budget`（6 passed）、`optional_rules`（7 passed）、`cli::simulate` 单元测通过 |
+| 通用引擎原创夹具与去 DMG 回退 | `crates/combat-sim/src/engine/optional_rules.rs`、`content/schema/rules.rs`、`budget.rs`、`cli/simulate.rs`、`cli.rs`、`tests/feats_and_balance.rs`、`tests/encounter_budget.rs`、`tests/optional_rules.rs` | 移除硬编码 DMG System Shock / Spell Points 回退表与 DMG p.249 AoE 归属（改为原创几何 ToTM 启发式）；缺表巨额伤害与缺状态士气均在掷骰与消费触发前跳过且不消耗 RNG；士气失败施加状态后通过 `has_condition` 确认生效，免疫目标不误报溃逃；`budget.rs` 非整数倍率保留完整浮点精度、整数保留一位小数（如 `x1.25`、`x1.03125`、`x1.0`）；遭遇预算与可选规则测试改用完全独立的原创合成夹具并补充免疫、高精度倍率与不耗骰回归 | `feats_and_balance`（9 passed）、`encounter_budget`（7 passed）、`optional_rules`（8 passed）、`cli::simulate` 单元测通过 |
 | `batch` 前置权限与全局选项拒绝 | `crates/combat-sim/src/cli/batch.rs`、`crates/combat-sim/src/cli/game.rs`、`crates/combat-sim/tests/step_ai_batch_brief.rs` | 对 `Cli` 全部 10 个全局字段穷尽解构校验，并将外层 `player` 标志传入 `parse_and_validate_batch`，在第一步执行前拒绝子命令全局选项及 `--player batch "next; turn-brief"` | `step_ai_batch_brief`（5 passed，含子命令 `--player` 与外层 `--player` 零状态变更回归） |
 | 2024 职业战斗风格约束 | `rules/chargen/sheet-options.yaml`、`crates/combat-sim/tests/chargen_sheet_options.rs` | 为 2024 `fighter`/`paladin`/`ranger` 显式配置合法 `allowed` 列表，防止职业专属 `blessed-warrior`/`druidic-warrior` 跨职业开放 | `chargen_sheet_options`（1 passed） |
 | 默认状态文件忽略 | `.gitignore` | 补充 `combat-state.json` 与既有 `*.state.json` 并列，避免无 `--state` 默认落盘污染工作区 | `git check-ignore -v --no-index` |
@@ -57,7 +57,7 @@
 
 - **`combat-sim` 目标数**：上游 **80**（`lib` 1 + `bin` 1 + `test` 78） vs WebDND **81**（`lib` 1 + `bin` 1 + `test` 79；上游目标零缺失 `only_upstream = {}`，新增 WebDND 数据校验目标 `chargen_sheet_options`）。
 - **`advancement-lock` 目标数**：WebDND **2**（`lib` 1 + `test/save_lock` 1）。
-- **`cargo test --workspace` 总计**：85 个测试目标/文档测试套件，**1,277 passed, 0 failed, 7 ignored**（较初版新增 `batch_rejects_outer_global_flags_before_execution`、`default_srd_libraries_do_not_ship_non_srd_encounter_budget_tables`、`default_srd_libraries_omit_non_srd_optional_rules_and_unconfigured_paths_fail_closed` 与 `chargen_sheet_options` 4 项审查回归测试）。
+- **`cargo test --workspace` 总计**：85 个测试目标/文档测试套件，**1,279 passed, 0 failed, 7 ignored**（较初版新增 6 项审查回归测试，含 `batch_rejects_outer_global_flags_before_execution`、`default_srd_libraries_do_not_ship_non_srd_encounter_budget_tables`、`default_srd_libraries_omit_non_srd_optional_rules_and_unconfigured_paths_fail_closed`、`morale_condition_immunity_does_not_announce_broken_or_trigger_retreat`、`high_precision_multiplier_text_and_json_match_computed_adjusted_xp` 与 `chargen_sheet_options`）。
 
 ## 4. 环境与前置条件
 
@@ -72,9 +72,9 @@
 | --- | --- | --- | --- | --- | --- |
 | **A1A-1** | 复核映射清单、`rules/combat/2014/srd/`、SRD 负向检查（`content show feat-lucky` / `feat-musician` / `morale-broken` / `system-shock-shaken` / `system-shock-reeling`）、`NOTICE` 及 `Cargo.toml` | 映射逐项有结论，退役覆盖层消失，非 SRD 专长、DMG 预算表与 DMG 可选规则/辅助状态不可加载，署名路径与范围准确；`panic = "unwind"` | `srd-monsters.yaml`/`srd-spells.yaml` 已删除；5 项非 SRD ID 在 2014/2024 均返回 `no content item`；`NOTICE` 与 `Cargo.toml` 核验通过（退出码 `0`） | 本报告 §1、§2；`NOTICE`；`Cargo.toml` | **通过** |
 | **A1A-2** | `spell_data` 测试 + 6 怪物 `content show` + 双版 `content check` | 2014 / 2024 结构化法术为 145 / 150，区分只读 `spell_catalog`（pack 总计 319 / 339）；6 种高 CR 怪物双版均可加载；双版 `content check` 均为 0 errors | `spell_data` 18 passed；6 怪物 2014/2024 全部加载；`content check` 2014：`0 error(s), 3 warning(s)`，2024：`0 error(s), 6 warning(s)`（退出码 `0`） | `crates/combat-sim/tests/spell_data/main.rs`；本报告 §6 | **通过** |
-| **A1A-3** | 运行上游对应功能与审查修复回归测试 | 地图与感知、标准动作、`step-ai`/`batch`/`turn-brief`（含子命令与外层 `--player` 零状态变更防泄露）、职业特性、怪物生态、通用专长/预算/可选规则原语、2024 战斗风格、变形/召唤/骑乘、水下与动态光、卷轴及默认有界 Search 全部通过 | `tactical_map` 7、`combat_senses` 22、`standard_actions` 3、`step_ai_batch_brief` 5、`class_features` 9、`monster_ecosystem` 6、`high_cr_monsters` 4、`feats_and_balance` 9、`encounter_budget` 6、`optional_rules` 7、`chargen_sheet_options` 1、`forms_env` 14、`spell_scrolls` 4、`ai_search` 12、`ai_tactics` 33、`structured_spells` 154（0 failed） | `cargo test --workspace` 实测日志 | **通过** |
+| **A1A-3** | 运行上游对应功能与审查修复回归测试 | 地图与感知、标准动作、`step-ai`/`batch`/`turn-brief`（含子命令与外层 `--player` 零状态变更防泄露）、职业特性、怪物生态、通用专长/预算/可选规则原语、2024 战斗风格、变形/召唤/骑乘、水下与动态光、卷轴及默认有界 Search 全部通过 | `tactical_map` 7、`combat_senses` 22、`standard_actions` 3、`step_ai_batch_brief` 5、`class_features` 9、`monster_ecosystem` 6、`high_cr_monsters` 4、`feats_and_balance` 9、`encounter_budget` 7、`optional_rules` 8、`chargen_sheet_options` 1、`forms_env` 14、`spell_scrolls` 4、`ai_search` 12、`ai_tactics` 33、`structured_spells` 154（0 failed） | `cargo test --workspace` 实测日志 | **通过** |
 | **A1A-4** | `uv run --project tools/pdf2md pytest tools/pdf2md/tests/test_worker.py -k ruleset -q` 与 `uv run --project tools/pdf2md pytest -q` | 命中参数化用例，数字年份与 `5e`/`5.5e` 别名映射正确，未知值回退至 `2024`，完整 pytest 通过 | ruleset 子集：`12 passed, 16 deselected`；完整 pytest：`133 passed`（退出码 `0`） | `tools/pdf2md/pdf2md/worker.py`、`tools/pdf2md/tests/test_worker.py` | **通过** |
-| **A1A-5** | 在无相邻 `TalkDND` 的干净检出运行共用检查、`git diff --check`、`git check-ignore` 与 Phase 0 校验器 | 全部成功，CRLF 为 0，无空白/末尾空行告警，`combat-state.json` 命中 `.gitignore`，测试目标与用例无遗漏 | 全部命令退出码 `0`；`ADJACENT_TALKDND=NO`；`CRLF=0`；`cargo test --workspace` 85 套件 1,277 passed / 0 failed / 7 ignored；Phase 0 校验器 `ok: true` + 20 项单测通过 | 本报告 §3、§6 | **通过** |
+| **A1A-5** | 在无相邻 `TalkDND` 的干净检出运行共用检查、`git diff --check`、`git check-ignore` 与 Phase 0 校验器 | 全部成功，CRLF 为 0，无空白/末尾空行告警，`combat-state.json` 命中 `.gitignore`，测试目标与用例无遗漏 | 全部命令退出码 `0`；`ADJACENT_TALKDND=NO`；`CRLF=0`；`cargo test --workspace` 85 套件 1,279 passed / 0 failed / 7 ignored；Phase 0 校验器 `ok: true` + 20 项单测通过 | 本报告 §3、§6 | **通过** |
 
 ## 6. 独立干净检出共用检查与前序回归结果
 
@@ -85,7 +85,7 @@
 | `git check-ignore -v --no-index combat-state.json crates/combat-sim/combat-state.json fight.state.json` | `0` | 3 条路径均命中根目录 `.gitignore`（L11 `combat-state.json` / L10 `*.state.json`） |
 | `cargo fmt --all --check` | `0` | 格式检查通过 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | `0` | 0 warnings, 0 errors |
-| `cargo test --workspace` | `0` | 85 suites：`1277 passed, 0 failed, 7 ignored` |
+| `cargo test --workspace` | `0` | 85 suites：`1279 passed, 0 failed, 7 ignored` |
 | `cargo run --package combat-sim -- --campaign crates/combat-sim/tests/fixtures/rulesets/real-2014.yaml content check` | `0` | `content check: 0 error(s), 3 warning(s)` |
 | `cargo run --package combat-sim -- --campaign crates/combat-sim/tests/fixtures/rulesets/real-2024.yaml content check` | `0` | `content check: 0 error(s), 6 warning(s)` |
 | `uv run --project tools/pdf2md pytest tools/pdf2md/tests/test_worker.py -k ruleset -q` | `0` | `12 passed, 16 deselected` |
