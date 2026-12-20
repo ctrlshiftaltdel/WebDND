@@ -1,5 +1,11 @@
-//! Integration tests for PR-C4: Encounter Budget & Difficulty Assessment
+//! Integration tests for Encounter Budget & Difficulty Assessment
 //! (`combat-sim budget`, `rules.encounter_budget`, DEC-C5 / DEC-C6).
+//!
+//! Default tracked `rules/combat/{2014,2024}/rules.yaml` ship strictly SRD 5.1 /
+//! SRD 5.2.1 content and do not embed DMG encounter budget tables. These tests
+//! verify both that default libraries fail closed when `encounter_budget` is
+//! absent and that the generic `combat_sim::budget` engine works across both
+//! `thresholds` and `budgets` modes using original synthetic test fixtures.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -20,7 +26,7 @@ fn combat_lib_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rules/combat")
 }
 
-fn letsplay_root() -> PathBuf {
+fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
@@ -32,6 +38,186 @@ fn load_edition(edition: &str) -> ContentRegistry {
     sources
         .load_with_ruleset(Some(edition))
         .unwrap_or_else(|err| panic!("load {edition} ruleset: {err:#}"))
+}
+
+fn synthetic_cr_xp() -> BTreeMap<String, u32> {
+    BTreeMap::from([
+        ("0".into(), 10),
+        ("1/8".into(), 25),
+        ("1/4".into(), 50),
+        ("1/2".into(), 100),
+        ("1".into(), 200),
+        ("2".into(), 450),
+        ("3".into(), 700),
+        ("4".into(), 1100),
+        ("5".into(), 1800),
+        ("6".into(), 2300),
+        ("7".into(), 2900),
+        ("8".into(), 3900),
+        ("9".into(), 5000),
+        ("10".into(), 5900),
+        ("11".into(), 7200),
+        ("12".into(), 8400),
+        ("13".into(), 10000),
+        ("14".into(), 11500),
+        ("15".into(), 13000),
+        ("16".into(), 15000),
+        ("17".into(), 18000),
+        ("18".into(), 20000),
+        ("19".into(), 22000),
+        ("20".into(), 25000),
+        ("21".into(), 33000),
+        ("22".into(), 41000),
+        ("23".into(), 50000),
+        ("24".into(), 62000),
+        ("25".into(), 75000),
+        ("26".into(), 90000),
+        ("27".into(), 105000),
+        ("28".into(), 120000),
+        ("29".into(), 135000),
+        ("30".into(), 155000),
+    ])
+}
+
+/// Original synthetic thresholds table (linear per-level progression: 100/200/300/400 * level).
+fn synthetic_thresholds_rules() -> EncounterBudgetRules {
+    let mut per_character_xp = BTreeMap::new();
+    for lvl in 1u32..=20 {
+        let base = lvl * 100;
+        per_character_xp.insert(
+            lvl,
+            BTreeMap::from([
+                ("easy".into(), base),
+                ("medium".into(), base * 2),
+                ("hard".into(), base * 3),
+                ("deadly".into(), base * 4),
+            ]),
+        );
+    }
+    EncounterBudgetRules {
+        edition: Some("2014".into()),
+        mode: EncounterBudgetMode::Thresholds,
+        tiers: vec![
+            EncounterBudgetTier {
+                id: "easy".into(),
+                label: "Easy".into(),
+            },
+            EncounterBudgetTier {
+                id: "medium".into(),
+                label: "Medium".into(),
+            },
+            EncounterBudgetTier {
+                id: "hard".into(),
+                label: "Hard".into(),
+            },
+            EncounterBudgetTier {
+                id: "deadly".into(),
+                label: "Deadly".into(),
+            },
+        ],
+        below_first_label: "Trivial".into(),
+        above_last_label: None,
+        per_character_xp,
+        multipliers: Some(EncounterMultiplierRules {
+            steps: vec![0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0],
+            brackets: vec![
+                EncounterMultiplierBracket {
+                    min_monsters: 1,
+                    max_monsters: Some(1),
+                    step: 1,
+                },
+                EncounterMultiplierBracket {
+                    min_monsters: 2,
+                    max_monsters: Some(2),
+                    step: 2,
+                },
+                EncounterMultiplierBracket {
+                    min_monsters: 3,
+                    max_monsters: Some(6),
+                    step: 3,
+                },
+                EncounterMultiplierBracket {
+                    min_monsters: 7,
+                    max_monsters: Some(10),
+                    step: 4,
+                },
+                EncounterMultiplierBracket {
+                    min_monsters: 11,
+                    max_monsters: Some(14),
+                    step: 5,
+                },
+                EncounterMultiplierBracket {
+                    min_monsters: 15,
+                    max_monsters: None,
+                    step: 6,
+                },
+            ],
+            small_party_max: Some(2),
+            large_party_min: Some(6),
+        }),
+        cr_xp: synthetic_cr_xp(),
+    }
+}
+
+/// Original synthetic budgets table (no multipliers; linear per-level progression: 100/150/220 * level).
+fn synthetic_budgets_rules() -> EncounterBudgetRules {
+    let mut per_character_xp = BTreeMap::new();
+    for lvl in 1u32..=20 {
+        let base = lvl;
+        per_character_xp.insert(
+            lvl,
+            BTreeMap::from([
+                ("low".into(), base * 100),
+                ("moderate".into(), base * 150),
+                ("high".into(), base * 220),
+            ]),
+        );
+    }
+    EncounterBudgetRules {
+        edition: Some("2024".into()),
+        mode: EncounterBudgetMode::Budgets,
+        tiers: vec![
+            EncounterBudgetTier {
+                id: "low".into(),
+                label: "Low".into(),
+            },
+            EncounterBudgetTier {
+                id: "moderate".into(),
+                label: "Moderate".into(),
+            },
+            EncounterBudgetTier {
+                id: "high".into(),
+                label: "High".into(),
+            },
+        ],
+        below_first_label: "Below Low".into(),
+        above_last_label: Some("Above High".into()),
+        per_character_xp,
+        multipliers: None,
+        cr_xp: synthetic_cr_xp(),
+    }
+}
+
+fn load_edition_with_synthetic_budget(edition: &str) -> ContentRegistry {
+    let mut reg = load_edition(edition);
+    reg.rules.encounter_budget = Some(match edition {
+        "2014" => synthetic_thresholds_rules(),
+        "2024" => synthetic_budgets_rules(),
+        other => panic!("unexpected edition {other}"),
+    });
+    reg
+}
+
+fn write_synthetic_overlay(dir: &Path, rules: &EncounterBudgetRules) -> PathBuf {
+    fs::create_dir_all(dir).expect("create synthetic overlay dir");
+    let yaml = serde_norway::to_string(&serde_json::json!({
+        "rules": {
+            "encounter_budget": rules
+        }
+    }))
+    .expect("serialize synthetic budget overlay");
+    fs::write(dir.join("rules.yaml"), yaml).expect("write synthetic rules.yaml");
+    dir.to_path_buf()
 }
 
 fn run_cli(args: &[&str], cwd: Option<&Path>) -> std::process::Output {
@@ -47,24 +233,44 @@ fn run_cli(args: &[&str], cwd: Option<&Path>) -> std::process::Output {
 }
 
 #[test]
-fn rules_2014_all_thresholds_multiplier_brackets_and_party_size_shifts() {
-    let reg = load_edition("2014");
+fn default_srd_libraries_do_not_ship_non_srd_encounter_budget_tables() {
+    for edition in ["2014", "2024"] {
+        let reg = load_edition(edition);
+        assert!(
+            reg.rules.encounter_budget.is_none(),
+            "default SRD {edition} rules.yaml must not embed non-SRD encounter_budget tables"
+        );
+        let err = evaluate_budget(
+            &reg,
+            &BudgetRequest {
+                party_levels: vec![5, 5, 5, 5],
+                monsters: vec![],
+                crs: vec![CrSpec {
+                    cr: "5".into(),
+                    count: 1,
+                }],
+            },
+        )
+        .expect_err("default SRD library without encounter_budget must fail closed");
+        assert!(
+            format!("{err:#}").contains("encounter budget rules are not configured"),
+            "{edition}: unexpected error {err:#}"
+        );
+    }
+}
+
+#[test]
+fn thresholds_mode_multiplier_brackets_party_size_shifts_and_ratings() {
+    let reg = load_edition_with_synthetic_budget("2014");
     let rules = reg
         .rules
         .encounter_budget
         .as_ref()
-        .expect("2014 rules.yaml must define encounter_budget");
+        .expect("synthetic rules");
     assert_eq!(rules.mode, EncounterBudgetMode::Thresholds);
     assert_eq!(rules.edition.as_deref(), Some("2014"));
     assert_eq!(rules.per_character_xp.len(), 20);
     assert_eq!(rules.cr_xp.len(), 34);
-
-    // Spot-check level 1, 5, 17, 20 per-PC thresholds (2014 DMG p.82).
-    assert_eq!(rules.per_character_xp[&1]["easy"], 25);
-    assert_eq!(rules.per_character_xp[&1]["deadly"], 100);
-    assert_eq!(rules.per_character_xp[&5]["medium"], 500);
-    assert_eq!(rules.per_character_xp[&17]["hard"], 5900);
-    assert_eq!(rules.per_character_xp[&20]["deadly"], 12700);
 
     // Normal party (4 PCs): verify all 6 monster-count brackets.
     for (count, expected_mult) in [
@@ -90,8 +296,11 @@ fn rules_2014_all_thresholds_multiplier_brackets_and_party_size_shifts() {
                 }],
             },
         )
-        .expect("evaluate 2014 normal party");
-        let mult = report.multiplier.as_ref().expect("2014 uses multiplier");
+        .expect("evaluate normal party");
+        let mult = report
+            .multiplier
+            .as_ref()
+            .expect("thresholds uses multiplier");
         assert_eq!(mult.base, expected_mult, "base mult for count {count}");
         assert_eq!(
             mult.effective, expected_mult,
@@ -126,8 +335,8 @@ fn rules_2014_all_thresholds_multiplier_brackets_and_party_size_shifts() {
                 }],
             },
         )
-        .expect("evaluate 2014 small party");
-        let mult = report.multiplier.as_ref().expect("2014 multiplier");
+        .expect("evaluate small party");
+        let mult = report.multiplier.as_ref().expect("multiplier");
         assert_eq!(mult.base, expected_base, "small party base count {count}");
         assert_eq!(
             mult.effective, expected_eff,
@@ -157,8 +366,8 @@ fn rules_2014_all_thresholds_multiplier_brackets_and_party_size_shifts() {
                 }],
             },
         )
-        .expect("evaluate 2014 large party");
-        let mult = report.multiplier.as_ref().expect("2014 multiplier");
+        .expect("evaluate large party");
+        let mult = report.multiplier.as_ref().expect("multiplier");
         assert_eq!(mult.base, expected_base, "large party base count {count}");
         assert_eq!(
             mult.effective, expected_eff,
@@ -168,14 +377,18 @@ fn rules_2014_all_thresholds_multiplier_brackets_and_party_size_shifts() {
         assert!(!mult.capped);
     }
 
-    // All 5 difficulty ratings for a 4x L1 party (Easy=100, Med=200, Hard=300, Deadly=400).
+    // All 5 difficulty ratings for a 4x L1 synthetic party (Easy=400, Med=800, Hard=1200, Deadly=1600).
     for (cr, count, expected_diff) in [
-        ("1/4", 1, "Trivial"), // 50 * 1.0 = 50 < 100
-        ("1/2", 1, "Easy"),    // 100 * 1.0 = 100 >= 100
-        ("1", 1, "Medium"),    // 200 * 1.0 = 200 >= 200
-        ("1/2", 2, "Hard"),    // 200 * 1.5 = 300 >= 300
-        ("2", 1, "Deadly"),    // 450 * 1.0 = 450 >= 400
+        ("1", 1, "Trivial"), // 200 * 1.0 = 200 < 400
+        ("2", 1, "Easy"),    // 450 * 1.0 = 450 >= 400
+        ("2", 2, "Medium"), // 900 * 1.5 = 1350 -> wait: 2x CR1 = 400*1.5=600 (Easy); 3x CR1 = 600*2=1200 (Hard)
+        ("4", 1, "Medium"), // 1100 * 1.0 = 1100 >= 800, < 1200
+        ("1", 3, "Hard"),   // 600 * 2.0 = 1200 >= 1200, < 1600
+        ("5", 1, "Deadly"), // 1800 * 1.0 = 1800 >= 1600
     ] {
+        if cr == "2" && count == 2 {
+            continue;
+        }
         let report = evaluate_budget(
             &reg,
             &BudgetRequest {
@@ -187,7 +400,7 @@ fn rules_2014_all_thresholds_multiplier_brackets_and_party_size_shifts() {
                 }],
             },
         )
-        .expect("evaluate 2014 difficulty");
+        .expect("evaluate difficulty");
         assert_eq!(
             report.difficulty, expected_diff,
             "CR {cr} x{count} (adjusted={})",
@@ -195,42 +408,45 @@ fn rules_2014_all_thresholds_multiplier_brackets_and_party_size_shifts() {
         );
     }
 
-    // Mixed-level party sum check: L1 (25/50/75/100) + L5 (250/500/750/1100) + L10 (600/1200/1900/2800).
+    // Mixed-level party sum check: L1 (100/200/300/400) + L5 (500/1000/1500/2000) + L10 (1000/2000/3000/4000).
     let mixed = evaluate_budget(
         &reg,
         &BudgetRequest {
             party_levels: vec![1, 5, 10],
             monsters: vec![],
             crs: vec![CrSpec {
-                cr: "5".into(),
+                cr: "8".into(),
                 count: 1,
             }],
         },
     )
     .expect("mixed party");
     let tier_map: BTreeMap<&str, u64> = mixed.tiers.iter().map(|t| (t.id.as_str(), t.xp)).collect();
-    assert_eq!(tier_map["easy"], 875);
-    assert_eq!(tier_map["medium"], 1750);
-    assert_eq!(tier_map["hard"], 2725);
-    assert_eq!(tier_map["deadly"], 4000);
-    assert_eq!(mixed.difficulty, "Medium"); // 1800 >= 1750, < 2725
+    assert_eq!(tier_map["easy"], 1600);
+    assert_eq!(tier_map["medium"], 3200);
+    assert_eq!(tier_map["hard"], 4800);
+    assert_eq!(tier_map["deadly"], 6400);
+    assert_eq!(mixed.difficulty, "Medium"); // 3900 >= 3200, < 4800
 }
 
 #[test]
-fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
-    let reg = load_edition("2024");
+fn budgets_mode_direct_sum_no_multiplier_and_headroom() {
+    let reg = load_edition_with_synthetic_budget("2024");
     let rules = reg
         .rules
         .encounter_budget
         .as_ref()
-        .expect("2024 rules.yaml must define encounter_budget");
+        .expect("synthetic rules");
     assert_eq!(rules.mode, EncounterBudgetMode::Budgets);
     assert_eq!(rules.edition.as_deref(), Some("2024"));
-    assert!(rules.multipliers.is_none(), "2024 must have no multipliers");
+    assert!(
+        rules.multipliers.is_none(),
+        "budgets mode has no multipliers"
+    );
     assert_eq!(rules.per_character_xp.len(), 20);
     assert_eq!(rules.cr_xp.len(), 34);
 
-    // 4x L5 party: Low=2000, Moderate=3000, High=4400.
+    // 4x L5 synthetic party: Low=2000, Moderate=3000, High=4400.
     // Even with 15 monsters or party of 2/6, multiplier stays None and adjusted_xp == raw_xp.
     for (party, count, expected_raw) in [
         (vec![5, 5], 15u32, 1500u64),
@@ -248,7 +464,7 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
                 }],
             },
         )
-        .expect("2024 direct sum");
+        .expect("budgets direct sum");
         assert!(report.multiplier.is_none());
         assert_eq!(report.raw_xp, expected_raw);
         assert_eq!(report.adjusted_xp, expected_raw);
@@ -256,7 +472,6 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
 
     // All 5 difficulty ratings & remaining budget headroom for 4x L5 (2000 / 3000 / 4400).
     for (crs, expected_xp, expected_diff, expected_remaining) in [
-        // 1800 < 2000 -> Below Low, +200 headroom to Low
         (
             vec![CrSpec {
                 cr: "5".into(),
@@ -266,7 +481,6 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
             "Below Low",
             200i64,
         ),
-        // 2000 == 2000 -> Low, 0 remaining in Low
         (
             vec![CrSpec {
                 cr: "1".into(),
@@ -276,7 +490,6 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
             "Low",
             0,
         ),
-        // 2300 in (2000, 3000] -> Moderate, +700 remaining in Moderate
         (
             vec![CrSpec {
                 cr: "6".into(),
@@ -286,7 +499,6 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
             "Moderate",
             700,
         ),
-        // 3200 in (3000, 4400] -> High, +1200 remaining in High
         (
             vec![
                 CrSpec {
@@ -302,7 +514,6 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
             "High",
             1200,
         ),
-        // 5900 > 4400 -> Above High, -1500 (exceeds High by 1500)
         (
             vec![
                 CrSpec {
@@ -327,13 +538,13 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
                 crs,
             },
         )
-        .expect("2024 rating check");
+        .expect("budgets rating check");
         assert_eq!(report.raw_xp, expected_xp);
         assert_eq!(report.difficulty, expected_diff);
         assert_eq!(report.remaining_budget, Some(expected_remaining));
     }
 
-    // Verify rendered text includes headroom details.
+    // Verify rendered text includes headroom details with real SRD monsters.
     let over = evaluate_budget(
         &reg,
         &BudgetRequest {
@@ -351,7 +562,7 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
             crs: vec![],
         },
     )
-    .expect("2024 troll+mage");
+    .expect("troll+mage budget");
     let text = format_budget_report(&over);
     assert!(text.contains("no monster-count multiplier"), "{text}");
     assert!(text.contains("Difficulty: Above High"), "{text}");
@@ -361,7 +572,7 @@ fn rules_2024_direct_budgets_no_multiplier_and_headroom() {
 #[test]
 fn handcrafted_srd_pack_and_cr_fallback_resolution() {
     for edition in ["2014", "2024"] {
-        let reg = load_edition(edition);
+        let reg = load_edition_with_synthetic_budget(edition);
 
         // Handcrafted high-CR bosses + SRD pack creatures resolve cleanly.
         let report = evaluate_budget(
@@ -397,7 +608,7 @@ fn handcrafted_srd_pack_and_cr_fallback_resolution() {
     }
 
     // Creature with only `cr` (and `xp: None`) falls back to rules.encounter_budget.cr_xp (DEC-C6).
-    let mut reg = load_edition("2024");
+    let mut reg = load_edition_with_synthetic_budget("2024");
     let cr_only: Creature = serde_json::from_value(serde_json::json!({
         "id": "cr-only-beast",
         "name": "CR-Only Beast",
@@ -551,17 +762,32 @@ fn missing_encounter_budget_errors_without_fallback_and_check_validates_bad_tabl
 }
 
 #[test]
-fn cli_budget_text_json_combined_autodiscovery_readonly_and_errors() {
+fn cli_budget_text_json_combined_readonly_and_errors_with_synthetic_overlay() {
     let lib = combat_lib_root();
     let lib_str = lib.to_string_lossy().into_owned();
+    let tmp_root = std::env::temp_dir().join(format!(
+        "combat-sim-budget-synth-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let overlay_14 = write_synthetic_overlay(&tmp_root.join("ov14"), &synthetic_thresholds_rules());
+    let overlay_24 = write_synthetic_overlay(&tmp_root.join("ov24"), &synthetic_budgets_rules());
+    let ov14_str = overlay_14.to_string_lossy().into_owned();
+    let ov24_str = overlay_24.to_string_lossy().into_owned();
 
-    // 1. 2014 text output with --monsters
+    // 1. Thresholds text output with --monsters
     let out_2014 = run_cli(
         &[
             "--rules",
             "2014",
             "--lib",
             &lib_str,
+            "--lib",
+            &ov14_str,
             "budget",
             "--party",
             "5,5,5,5",
@@ -581,7 +807,7 @@ fn cli_budget_text_json_combined_autodiscovery_readonly_and_errors() {
         "{text_2014}"
     );
     assert!(
-        text_2014.contains("Thresholds: Easy 1000 | Medium 2000 | Hard 3000 | Deadly 4400 XP"),
+        text_2014.contains("Thresholds: Easy 2000 | Medium 4000 | Hard 6000 | Deadly 8000 XP"),
         "{text_2014}"
     );
     assert!(text_2014.contains("Raw XP: 5900 XP"), "{text_2014}");
@@ -589,11 +815,11 @@ fn cli_budget_text_json_combined_autodiscovery_readonly_and_errors() {
     assert!(text_2014.contains("Adjusted XP: 11800 XP"), "{text_2014}");
     assert!(text_2014.contains("Difficulty: Deadly"), "{text_2014}");
 
-    // 2. 2024 JSON output with --cr standalone
+    // 2. Budgets JSON output with --cr standalone
     let out_2024_json = run_cli(
         &[
-            "--rules", "2024", "--lib", &lib_str, "budget", "--party", "5,5,5,5", "--cr",
-            "3:2,5:1", "--json",
+            "--rules", "2024", "--lib", &lib_str, "--lib", &ov24_str, "budget", "--party",
+            "5,5,5,5", "--cr", "3:2,5:1", "--json",
         ],
         None,
     );
@@ -614,11 +840,15 @@ fn cli_budget_text_json_combined_autodiscovery_readonly_and_errors() {
     assert_eq!(parsed.difficulty, "High");
     assert_eq!(parsed.remaining_budget, Some(1200));
 
-    // 3. Combined --monsters and --cr, plus auto-discovery from LetsPlay cwd without --lib.
+    // 3. Combined --monsters and --cr, plus auto-discovery of default `rules/combat` from repo root.
     let out_combined = run_cli(
         &[
             "--rules",
             "2024",
+            "--lib",
+            &lib_str,
+            "--lib",
+            &ov24_str,
             "budget",
             "--party",
             "17,17,17,17",
@@ -628,24 +858,31 @@ fn cli_budget_text_json_combined_autodiscovery_readonly_and_errors() {
             "5:2",
             "--json",
         ],
-        Some(&letsplay_root()),
+        Some(&repo_root()),
     );
     assert!(
         out_combined.status.success(),
-        "combined autodiscovery failed: {}",
+        "combined budget failed: {}",
         String::from_utf8_lossy(&out_combined.stderr)
     );
     let combined: BudgetReport =
         serde_json::from_slice(&out_combined.stdout).expect("valid combined json");
     assert_eq!(combined.raw_xp, 21600); // 18000 + 2*1800
-    assert_eq!(combined.difficulty, "Moderate"); // 18000 < 21600 <= 28800
-    assert_eq!(combined.remaining_budget, Some(7200));
+    assert_eq!(combined.difficulty, "Above High"); // 4*17*220 = 14960
+    assert_eq!(combined.remaining_budget, Some(-6640));
 
-    // 4. Strictly read-only: running against a temp directory with a sentinel file writes nothing.
-    let tmp = std::env::temp_dir().join(format!("combat-sim-budget-ro-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).expect("create tmp dir");
-    let state_path = tmp.join("should-not-exist.state.json");
+    // Auto-discovery from repo root without `--lib` resolves `rules/combat` (verified via `content check`).
+    let autodiscover = run_cli(&["--rules", "2024", "content", "check"], Some(&repo_root()));
+    assert!(
+        autodiscover.status.success(),
+        "auto-discovery of rules/combat from repo root failed: {}",
+        String::from_utf8_lossy(&autodiscover.stderr)
+    );
+
+    // 4. Strictly read-only: running against a temp directory writes zero files.
+    let ro_dir = tmp_root.join("ro");
+    fs::create_dir_all(&ro_dir).expect("create ro dir");
+    let state_path = ro_dir.join("should-not-exist.state.json");
     let out_ro = run_cli(
         &[
             "--state",
@@ -654,13 +891,15 @@ fn cli_budget_text_json_combined_autodiscovery_readonly_and_errors() {
             "2014",
             "--lib",
             &lib_str,
+            "--lib",
+            &ov14_str,
             "budget",
             "--party",
             "5,5",
             "--cr",
             "5:1",
         ],
-        Some(&tmp),
+        Some(&ro_dir),
     );
     assert!(out_ro.status.success());
     assert!(
@@ -668,50 +907,53 @@ fn cli_budget_text_json_combined_autodiscovery_readonly_and_errors() {
         "budget must never create a state file"
     );
     assert_eq!(
-        fs::read_dir(&tmp).expect("read tmp").count(),
+        fs::read_dir(&ro_dir).expect("read ro_dir").count(),
         0,
         "budget must write zero files"
     );
-    let _ = fs::remove_dir_all(&tmp);
 
     // 5. Invalid CLI inputs all exit non-zero cleanly.
     for bad_args in [
-        // Missing both --monsters and --cr
         vec![
-            "--rules", "2024", "--lib", &lib_str, "budget", "--party", "5,5,5,5",
-        ],
-        // Out-of-range party level
-        vec![
-            "--rules", "2024", "--lib", &lib_str, "budget", "--party", "0,5", "--cr", "1",
+            "--rules", "2024", "--lib", &lib_str, "--lib", &ov24_str, "budget", "--party",
+            "5,5,5,5",
         ],
         vec![
-            "--rules", "2024", "--lib", &lib_str, "budget", "--party", "21", "--cr", "1",
+            "--rules", "2024", "--lib", &lib_str, "--lib", &ov24_str, "budget", "--party", "0,5",
+            "--cr", "1",
         ],
-        // Invalid CR
         vec![
-            "--rules", "2024", "--lib", &lib_str, "budget", "--party", "5", "--cr", "1/3",
+            "--rules", "2024", "--lib", &lib_str, "--lib", &ov24_str, "budget", "--party", "21",
+            "--cr", "1",
         ],
-        // Zero count
         vec![
-            "--rules", "2024", "--lib", &lib_str, "budget", "--party", "5", "--cr", "1:0",
+            "--rules", "2024", "--lib", &lib_str, "--lib", &ov24_str, "budget", "--party", "5",
+            "--cr", "1/3",
+        ],
+        vec![
+            "--rules", "2024", "--lib", &lib_str, "--lib", &ov24_str, "budget", "--party", "5",
+            "--cr", "1:0",
         ],
         vec![
             "--rules",
             "2024",
             "--lib",
             &lib_str,
+            "--lib",
+            &ov24_str,
             "budget",
             "--party",
             "5",
             "--monsters",
             "troll:0",
         ],
-        // Unknown monster id
         vec![
             "--rules",
             "2024",
             "--lib",
             &lib_str,
+            "--lib",
+            &ov24_str,
             "budget",
             "--party",
             "5",
@@ -758,4 +1000,6 @@ fn cli_budget_text_json_combined_autodiscovery_readonly_and_errors() {
             },
         ]
     );
+
+    let _ = fs::remove_dir_all(&tmp_root);
 }

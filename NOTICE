@@ -16,8 +16,13 @@ available at https://creativecommons.org/licenses/by/4.0/legalcode.
 Files containing SRD-derived data (game mechanics re-expressed in the
 WebDND / combat-sim YAML and JSON pack formats):
   - rules/combat/common/*.yaml                 SRD 5.1 and SRD 5.2.1
-  - rules/combat/2014/**/*.yaml                SRD 5.1
-  - rules/combat/2024/**/*.yaml                SRD 5.2.1
+  - rules/combat/2014/**/*.yaml                SRD 5.1 (class features, spells,
+    monsters, conditions, rules; excludes non-SRD PHB 2014 feats and DMG
+    encounter budget tables)
+  - rules/combat/2024/**/*.yaml                SRD 5.2.1 (class features, SRD
+    5.2.1 origin feats `feat-alert` and `feat-savage-attacker`, spells,
+    monsters, conditions, rules; excludes non-SRD PHB 2024 feats and DMG
+    encounter budget tables)
   - rules/combat/2014/srd/*.pack.json          SRD 5.1, generated from the
     5e-database JSON (https://github.com/5e-bits/5e-database, MIT License)
   - rules/combat/2024/srd/*.pack.json          SRD 5.2.1, generated from the
@@ -26,7 +31,8 @@ WebDND / combat-sim YAML and JSON pack formats):
     SRD 5.2.1 rules text, extracted from the SRD PDF conversion
   - rules/chargen/classes-2014.yaml            SRD 5.1
   - rules/chargen/classes-2024.yaml            SRD 5.2.1
-  - rules/chargen/sheet-options.yaml           SRD 5.1 and SRD 5.2.1
+  - rules/chargen/sheet-options.yaml           SRD 5.1 and SRD 5.2.1 (verified
+    SRD fighting styles, backgrounds, and starting equipment only)
   - rules/chargen/weapons.yaml                 SRD 5.1 and SRD 5.2.1
 
 Dungeons & Dragons and D&D are trademarks of Wizards of the Coast LLC. This

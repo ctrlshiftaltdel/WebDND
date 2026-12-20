@@ -718,3 +718,102 @@ fn turn_brief_reports_economy_extra_attack_concentration_mastery_zones_and_is_re
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn batch_rejects_outer_global_flags_before_execution() {
+    let dir = temp_dir("batch-global-flags");
+    write_fixture_lib(&dir);
+    let state = dir.join("fight.state.json");
+    let state_s = state.to_str().expect("state");
+    let lib_s = dir.to_str().expect("lib");
+
+    assert!(run_cmd(&[
+        "--lib",
+        lib_s,
+        "--state",
+        state_s,
+        "new",
+        "--encounter",
+        "skirmish"
+    ])
+    .status
+    .success());
+    assert!(run_cmd(&[
+        "--state",
+        state_s,
+        "--seed",
+        "50",
+        "init",
+        "--set",
+        "Aria=20",
+        "--set",
+        "Goblin 1=15",
+        "--set",
+        "Goblin 2=10",
+        "--set",
+        "Squire=5",
+    ])
+    .status
+    .success());
+
+    let before = fs::read(&state).expect("read state before");
+
+    // 1) `--player` on a batch subcommand must fail closed BEFORE step 1 runs,
+    //    never leaking DM turn-brief output or advancing the turn.
+    let player_leak = run_cmd(&["--state", state_s, "batch", "next; turn-brief --player"]);
+    assert!(
+        !player_leak.status.success(),
+        "batch with subcommand --player must exit non-zero"
+    );
+    let stdout = String::from_utf8_lossy(&player_leak.stdout);
+    let stderr = String::from_utf8_lossy(&player_leak.stderr);
+    assert!(
+        stderr.contains("--player") && stderr.contains("outer `combat-sim` command"),
+        "expected clear --player rejection in stderr, got: {stderr}"
+    );
+    assert!(
+        !stdout.contains("Turn Brief") && !stdout.contains("Goblin 1") && !stdout.contains("AC 12"),
+        "rejected batch must not emit DM turn-brief output: {stdout}"
+    );
+    assert_eq!(
+        before,
+        fs::read(&state).expect("read state after --player"),
+        "rejected --player batch must not mutate state"
+    );
+
+    // 2) `--seed` on a batch subcommand must be rejected before step 1 runs.
+    let seed_err = run_cmd(&["--state", state_s, "batch", "next --seed 7"]);
+    assert!(
+        !seed_err.status.success(),
+        "batch with subcommand --seed must exit non-zero"
+    );
+    let stderr_seed = String::from_utf8_lossy(&seed_err.stderr);
+    assert!(
+        stderr_seed.contains("--seed") && stderr_seed.contains("outer `combat-sim` command"),
+        "expected --seed rejection in stderr, got: {stderr_seed}"
+    );
+    assert_eq!(
+        before,
+        fs::read(&state).expect("read state after --seed"),
+        "rejected --seed batch must not mutate state"
+    );
+
+    // 3) `--json` on a batch subcommand must be rejected before step 1 runs.
+    let json_err = run_cmd(&["--state", state_s, "batch", "next; status --json"]);
+    assert!(
+        !json_err.status.success(),
+        "batch with subcommand --json must exit non-zero"
+    );
+    let stderr_json = String::from_utf8_lossy(&json_err.stderr);
+    assert!(
+        stderr_json.contains("--json") && stderr_json.contains("outer `combat-sim` command"),
+        "expected --json rejection in stderr, got: {stderr_json}"
+    );
+    assert_eq!(
+        before,
+        fs::read(&state).expect("read state after --json"),
+        "rejected --json batch must not mutate state"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

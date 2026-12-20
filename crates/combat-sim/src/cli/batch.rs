@@ -98,21 +98,59 @@ pub(super) fn parse_and_validate_batch(raw: &str) -> Result<Vec<(String, Command
         let argv = std::iter::once("combat-sim".to_string()).chain(tokens);
         let sub_cli = Cli::try_parse_from(argv)
             .map_err(|err| anyhow!("batch parse error in step {} (`{segment}`): {err}", idx + 1))?;
-        if sub_cli.state.is_some()
-            || sub_cli.save.is_some()
-            || sub_cli.campaign.is_some()
-            || !sub_cli.lib.is_empty()
-            || !sub_cli.adventure.is_empty()
-            || !sub_cli.chars.is_empty()
-            || sub_cli.rules.is_some()
-        {
+        let Cli {
+            state,
+            seed,
+            json,
+            lib,
+            adventure,
+            chars,
+            campaign,
+            rules,
+            player,
+            save,
+            command,
+        } = sub_cli;
+        let mut forbidden = Vec::new();
+        if state.is_some() {
+            forbidden.push("--state");
+        }
+        if seed.is_some() {
+            forbidden.push("--seed");
+        }
+        if json {
+            forbidden.push("--json");
+        }
+        if !lib.is_empty() {
+            forbidden.push("--lib");
+        }
+        if !adventure.is_empty() {
+            forbidden.push("--adventure");
+        }
+        if !chars.is_empty() {
+            forbidden.push("--chars");
+        }
+        if campaign.is_some() {
+            forbidden.push("--campaign");
+        }
+        if rules.is_some() {
+            forbidden.push("--rules");
+        }
+        if player {
+            forbidden.push("--player");
+        }
+        if save.is_some() {
+            forbidden.push("--save");
+        }
+        if !forbidden.is_empty() {
             bail!(
-                "batch step {} (`{segment}`) must not override outer global flags (--state/--save/--campaign/--lib/--adventure/--chars/--rules)",
-                idx + 1
+                "batch step {} (`{segment}`) cannot set outer global flag(s) {}; pass them on the outer `combat-sim` command instead",
+                idx + 1,
+                forbidden.join(", ")
             );
         }
-        validate_batch_subcommand(&sub_cli.command, idx + 1, &segment)?;
-        parsed.push((segment, sub_cli.command));
+        validate_batch_subcommand(&command, idx + 1, &segment)?;
+        parsed.push((segment, command));
     }
     Ok(parsed)
 }

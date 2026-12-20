@@ -314,4 +314,3 @@ def test_save_info_and_prioritise_handle_new_and_legacy_rulesets(
         assert ordered == [str(pdf_2014), str(pdf_2024)]
     else:
         assert ordered == [str(pdf_2024), str(pdf_2014)]
-

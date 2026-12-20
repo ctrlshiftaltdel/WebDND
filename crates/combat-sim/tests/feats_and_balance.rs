@@ -1,16 +1,25 @@
 //! Phase L2.3 & L2.4 integration tests:
-//! - L2.3: Top-15 dual-edition feats & generic engine primitives
-//!   (`ModifierApplies::Initiative`, `ModifierEffect::IgnoreCover`,
-//!   `ModifierApplies::DamageRoll` `Advantage`, flat `DamageTaken` penalty,
-//!   concentration-tagged save advantage, 2014 vs 2024 GWM/Alert/HAM/Sharpshooter).
+//! - L2.3: Generic feat/feature engine primitives tested via verified SRD 5.2.1
+//!   feats (`feat-alert`, `feat-savage-attacker`) and original synthetic test
+//!   fixtures (`ModifierApplies::Initiative`, `ModifierEffect::IgnoreCover`,
+//!   `ModifierApplies::DamageRoll` `Advantage`, flat & `{prof}` `DamageTaken`
+//!   penalty, concentration-tagged save advantage, toggle vs passive heavy
+//!   weapon modifiers).
 //! - L2.3 static check: negative test ensuring `ignore_cover` on non-`attack_roll`
-//!   fails `content::check_registry`.
+//!   fails `content::check`.
+//! - SRD provenance check: ensures non-SRD PHB feats & helper conditions are
+//!   absent from default `rules/combat/{2014,2024}`.
 //! - L2.4: Dynamic encounter balance (`combat-sim balance` / `balance::evaluate_balance`)
 //!   with fail-closed `--runs 0`, wounded `--from-party-state` comparison, and JSON fields.
 
+use std::collections::BTreeMap;
+
 use combat_sim::ai::AiStrategy;
 use combat_sim::balance::{evaluate_balance, format_balance_report, BalanceRequest};
-use combat_sim::content::schema::{Ability, Creature, Encounter, Scene};
+use combat_sim::content::schema::{
+    Ability, ConditionDef, Creature, Encounter, EncounterBudgetMode, EncounterBudgetRules,
+    EncounterBudgetTier, Scene,
+};
 use combat_sim::content::{check, ContentRegistry, ContentSource, ContentSources};
 use combat_sim::dice::seeded_rng;
 use combat_sim::engine::{self, AttackOptions, UseOptions};
@@ -50,14 +59,70 @@ fn from_value<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("synthetic L2.3 content should deserialize")
 }
 
-fn build_state_with_rows(
+fn synthetic_budget_rules() -> EncounterBudgetRules {
+    let mut per_character_xp = BTreeMap::new();
+    for lvl in 1u32..=20 {
+        per_character_xp.insert(
+            lvl,
+            BTreeMap::from([
+                ("low".into(), lvl * 100),
+                ("moderate".into(), lvl * 150),
+                ("high".into(), lvl * 220),
+            ]),
+        );
+    }
+    EncounterBudgetRules {
+        edition: Some("synthetic-2024".into()),
+        mode: EncounterBudgetMode::Budgets,
+        tiers: vec![
+            EncounterBudgetTier {
+                id: "low".into(),
+                label: "Low".into(),
+            },
+            EncounterBudgetTier {
+                id: "moderate".into(),
+                label: "Moderate".into(),
+            },
+            EncounterBudgetTier {
+                id: "high".into(),
+                label: "High".into(),
+            },
+        ],
+        below_first_label: "Below Low".into(),
+        above_last_label: Some("Above High".into()),
+        per_character_xp,
+        multipliers: None,
+        cr_xp: BTreeMap::from([
+            ("0".into(), 10),
+            ("1/8".into(), 25),
+            ("1/4".into(), 50),
+            ("1/2".into(), 100),
+            ("1".into(), 200),
+        ]),
+    }
+}
+
+fn build_state_with_extras(
     ruleset: &str,
     rows: Vec<String>,
     legend: Value,
+    extra_abilities: Vec<Value>,
+    extra_conditions: Vec<Value>,
     creatures: Vec<Value>,
     members: Vec<Value>,
 ) -> EncounterState {
     let mut registry = load(ruleset);
+    for raw in extra_conditions {
+        let cond: ConditionDef = from_value(raw);
+        registry.conditions.insert(cond.id.clone(), cond, source());
+    }
+    for raw in extra_abilities {
+        let ability: Ability = from_value(raw);
+        registry
+            .abilities
+            .insert(ability.id.clone(), ability, source());
+    }
+
     let scene: Scene = from_value(json!({
         "id": "l23-grid",
         "name": "L2.3 Grid",
@@ -117,11 +182,19 @@ fn build_state_with_rows(
     state
 }
 
-fn build_open_state(ruleset: &str, creatures: Vec<Value>, members: Vec<Value>) -> EncounterState {
-    build_state_with_rows(
+fn build_open_state(
+    ruleset: &str,
+    extra_abilities: Vec<Value>,
+    extra_conditions: Vec<Value>,
+    creatures: Vec<Value>,
+    members: Vec<Value>,
+) -> EncounterState {
+    build_state_with_extras(
         ruleset,
         vec![".".repeat(12); 12],
         json!({".": {}}),
+        extra_abilities,
+        extra_conditions,
         creatures,
         members,
     )
@@ -154,8 +227,24 @@ fn dummy_foe(id: &str, ac: i32, hp: i32) -> Value {
 }
 
 #[test]
-fn alert_initiative_bonus_differs_by_edition() {
-    for (ruleset, expected_bonus) in [("2014", 5), ("2024", 4)] {
+fn initiative_bonus_supports_fixed_synthetic_and_srd_2024_alert() {
+    // 2014: synthetic fixed +5 initiative bonus; 2024: real SRD 5.2.1 `feat-alert` (+{prof}).
+    let cases = [
+        (
+            "2014",
+            "synth-quick-draw",
+            5,
+            vec![json!({
+                "id": "synth-quick-draw",
+                "name": "Quick Draw",
+                "activation": "passive",
+                "modifiers": [{"applies": "initiative", "effect": "bonus", "value": 5}]
+            })],
+        ),
+        ("2024", "feat-alert", 4, vec![]),
+    ];
+
+    for (ruleset, feat_id, expected_bonus, extra_abilities) in cases {
         let hero = json!({
             "id": "alert-hero",
             "name": "AlertHero",
@@ -168,10 +257,12 @@ fn alert_initiative_bonus_differs_by_edition() {
             "init_bonus": 2,
             "prof": 4,
             "abilities": {"str": 10, "dex": 14, "con": 12, "int": 10, "wis": 10, "cha": 10},
-            "features": [{"ref": "feat-alert"}]
+            "features": [{"ref": feat_id}]
         });
         let mut state = build_open_state(
             ruleset,
+            extra_abilities,
+            vec![],
             vec![hero, dummy_foe("foe-a", 12, 40)],
             vec![
                 json!({"creature": "alert-hero", "name": "AlertHero", "pos": [1, 1]}),
@@ -193,7 +284,17 @@ fn alert_initiative_bonus_differs_by_edition() {
 }
 
 #[test]
-fn war_caster_grants_advantage_on_concentration_saves() {
+fn concentration_tag_save_advantage_applies_in_both_editions() {
+    let synth_focus = json!({
+        "id": "synth-conc-focus",
+        "name": "Steady Focus",
+        "activation": "passive",
+        "modifiers": [{
+            "applies": "save",
+            "effect": "advantage",
+            "filter": {"ability": ["con"], "tags": ["concentration"]}
+        }]
+    });
     for ruleset in ["2014", "2024"] {
         let wizard = json!({
             "id": "wiz-wc",
@@ -209,10 +310,12 @@ fn war_caster_grants_advantage_on_concentration_saves() {
             "spellcasting": {"ability": "int", "attack": 7, "dc": 15},
             "resources": {"spell-slot-1": {"max": 2, "recharge": "long"}},
             "actions": [{"ref": "bless"}],
-            "features": [{"ref": "feat-war-caster"}]
+            "features": [{"ref": "synth-conc-focus"}]
         });
         let mut state = build_open_state(
             ruleset,
+            vec![synth_focus.clone()],
+            vec![],
             vec![wizard, dummy_foe("foe-a", 10, 40)],
             vec![
                 json!({"creature": "wiz-wc", "name": "Wizard", "pos": [1, 1]}),
@@ -249,15 +352,48 @@ fn war_caster_grants_advantage_on_concentration_saves() {
         .expect("damage wizard");
         let joined = log.join("\n");
         assert!(
-            joined.contains("adv: War Caster") || joined.contains("War Caster"),
-            "{ruleset}: expected War Caster concentration advantage in:\n{joined}"
+            joined.contains("adv: Steady Focus") || joined.contains("Steady Focus"),
+            "{ruleset}: expected concentration save advantage in:\n{joined}"
         );
     }
 }
 
 #[test]
-fn heavy_armor_master_reduces_bps_damage_by_edition_amount() {
-    for (ruleset, expected_reduction) in [("2014", 3), ("2024", 4)] {
+fn flat_and_prof_damage_taken_penalties_reduce_filtered_damage_only() {
+    let cases = [
+        (
+            "2014",
+            3,
+            json!({
+                "id": "synth-plate-ward",
+                "name": "Plate Ward",
+                "activation": "passive",
+                "modifiers": [{
+                    "applies": "damage_taken",
+                    "effect": "penalty",
+                    "value": 3,
+                    "filter": {"damage_type": ["bludgeoning", "piercing", "slashing"]}
+                }]
+            }),
+        ),
+        (
+            "2024",
+            4,
+            json!({
+                "id": "synth-plate-ward",
+                "name": "Plate Ward",
+                "activation": "passive",
+                "modifiers": [{
+                    "applies": "damage_taken",
+                    "effect": "penalty",
+                    "value": "{prof}",
+                    "filter": {"damage_type": ["bludgeoning", "piercing", "slashing"]}
+                }]
+            }),
+        ),
+    ];
+
+    for (ruleset, expected_reduction, ward_ability) in cases {
         let knight = json!({
             "id": "ham-knight",
             "name": "Knight",
@@ -269,10 +405,12 @@ fn heavy_armor_master_reduces_bps_damage_by_edition_amount() {
             "speed": {"walk": 30},
             "prof": 4,
             "abilities": {"str": 18, "dex": 10, "con": 14, "int": 10, "wis": 10, "cha": 10},
-            "features": [{"ref": "feat-heavy-armor-master"}]
+            "features": [{"ref": "synth-plate-ward"}]
         });
         let mut state = build_open_state(
             ruleset,
+            vec![ward_ability],
+            vec![],
             vec![knight],
             vec![json!({"creature": "ham-knight", "name": "Knight", "pos": [1, 1]})],
         );
@@ -316,8 +454,28 @@ fn heavy_armor_master_reduces_bps_damage_by_edition_amount() {
 }
 
 #[test]
-fn savage_attacker_rolls_weapon_damage_twice_once_per_turn() {
-    for ruleset in ["2014", "2024"] {
+fn damage_roll_advantage_once_per_turn_in_2014_synthetic_and_2024_srd() {
+    let cases = [
+        (
+            "2014",
+            "synth-damage-reroll",
+            "Brutal Reroll adv",
+            vec![json!({
+                "id": "synth-damage-reroll",
+                "name": "Brutal Reroll",
+                "activation": "passive",
+                "modifiers": [{"applies": "damage_roll", "effect": "advantage", "once_per": "turn"}]
+            })],
+        ),
+        (
+            "2024",
+            "feat-savage-attacker",
+            "Savage Attacker adv",
+            vec![],
+        ),
+    ];
+
+    for (ruleset, feat_id, expected_marker, extra_abilities) in cases {
         let brute = json!({
             "id": "savage-brute",
             "name": "Brute",
@@ -337,10 +495,12 @@ fn savage_attacker_rolls_weapon_damage_twice_once_per_turn() {
                 "reach": 5,
                 "damage": [{"dice": "1d12+3", "type": "slashing"}]
             }],
-            "features": [{"ref": "feat-savage-attacker"}, {"ref": "extra-attack"}]
+            "features": [{"ref": feat_id}, {"ref": "extra-attack"}]
         });
         let mut state = build_open_state(
             ruleset,
+            extra_abilities,
+            vec![],
             vec![brute, dummy_foe("foe-a", 10, 100)],
             vec![
                 json!({"creature": "savage-brute", "name": "Brute", "pos": [1, 1]}),
@@ -362,7 +522,7 @@ fn savage_attacker_rolls_weapon_damage_twice_once_per_turn() {
         .expect("first attack");
         let first_log = log.join("\n");
         assert!(
-            first_log.contains("Savage Attacker adv"),
+            first_log.contains(expected_marker),
             "{ruleset}: first attack should roll damage with advantage: {first_log}"
         );
 
@@ -379,14 +539,24 @@ fn savage_attacker_rolls_weapon_damage_twice_once_per_turn() {
         .expect("second attack");
         let second_log = log.join("\n");
         assert!(
-            !second_log.contains("Savage Attacker adv"),
-            "{ruleset}: second attack same turn should not re-trigger Savage Attacker: {second_log}"
+            !second_log.contains(expected_marker),
+            "{ruleset}: second attack same turn should not re-trigger damage advantage: {second_log}"
         );
     }
 }
 
 #[test]
-fn sharpshooter_ignores_three_quarters_cover_but_not_total_cover() {
+fn ignore_cover_bypasses_three_quarters_cover_but_not_total_cover() {
+    let synth_pierce = json!({
+        "id": "synth-cover-pierce",
+        "name": "Cover Pierce",
+        "activation": "passive",
+        "modifiers": [{
+            "applies": "attack_roll",
+            "effect": "ignore_cover",
+            "filter": {"attack_kind": ["ranged"]}
+        }]
+    });
     for ruleset in ["2014", "2024"] {
         let archer = json!({
             "id": "ss-archer",
@@ -407,7 +577,7 @@ fn sharpshooter_ignores_three_quarters_cover_but_not_total_cover() {
                 "range": [150, 600],
                 "damage": [{"dice": "1d8+4", "type": "piercing"}]
             }],
-            "features": [{"ref": "feat-sharpshooter"}]
+            "features": [{"ref": "synth-cover-pierce"}]
         });
         let rows = vec![
             "......".to_string(),
@@ -421,10 +591,12 @@ fn sharpshooter_ignores_three_quarters_cover_but_not_total_cover() {
             "c": {"cover": "three_quarters"},
             "#": {"wall": true}
         });
-        let mut state = build_state_with_rows(
+        let mut state = build_state_with_extras(
             ruleset,
             rows,
             legend,
+            vec![synth_pierce.clone()],
+            vec![],
             vec![
                 archer,
                 dummy_foe("foe-cover", 12, 40),
@@ -452,7 +624,7 @@ fn sharpshooter_ignores_three_quarters_cover_but_not_total_cover() {
         let joined = log.join("\n");
         assert!(
             !joined.contains("three-quarters cover") && !joined.contains("3/4 cover"),
-            "{ruleset}: Sharpshooter should ignore 3/4 cover: {joined}"
+            "{ruleset}: ignore_cover should bypass 3/4 cover: {joined}"
         );
         assert!(
             joined.contains("AC 12"),
@@ -476,7 +648,7 @@ fn sharpshooter_ignores_three_quarters_cover_but_not_total_cover() {
             &mut rng,
             &mut log,
         )
-        .expect_err("total cover still blocks Sharpshooter");
+        .expect_err("total cover still blocks ignore_cover");
         let msg = err.to_string().to_ascii_lowercase();
         assert!(
             msg.contains("cover") || msg.contains("line of sight"),
@@ -486,8 +658,39 @@ fn sharpshooter_ignores_three_quarters_cover_but_not_total_cover() {
 }
 
 #[test]
-fn gwm_2014_toggle_vs_2024_passive_prof_damage() {
+fn heavy_weapon_toggle_stance_vs_passive_prof_damage_modifier() {
     {
+        let toggle_cond = json!({
+            "id": "synth-heavy-stance-cond",
+            "modifiers": [
+                {
+                    "applies": "attack_roll",
+                    "effect": "penalty",
+                    "value": 5,
+                    "when": {"all": [{"attack_kind": "melee"}, {"attack_has_property": ["heavy"]}]}
+                },
+                {
+                    "applies": "damage_roll",
+                    "effect": "bonus",
+                    "value": 10,
+                    "when": {"all": [{"attack_kind": "melee"}, {"attack_has_property": ["heavy"]}]}
+                }
+            ],
+            "duration_default": {"until": "start_of_source_next_turn"}
+        });
+        let toggle_ability = json!({
+            "id": "synth-heavy-stance",
+            "name": "Heavy Power Stance",
+            "activation": "free",
+            "target": {"type": "self"},
+            "effects": [{
+                "apply_condition": {
+                    "condition": "synth-heavy-stance-cond",
+                    "to": "self",
+                    "duration": {"until": "start_of_source_next_turn"}
+                }
+            }]
+        });
         let fighter = json!({
             "id": "gwm-14",
             "name": "Fighter14",
@@ -508,10 +711,12 @@ fn gwm_2014_toggle_vs_2024_passive_prof_damage() {
                 "properties": ["heavy", "two_handed"],
                 "damage": [{"dice": "2d6+3", "type": "slashing"}]
             }],
-            "actions": [{"ref": "feat-great-weapon-master"}]
+            "actions": [{"ref": "synth-heavy-stance"}]
         });
         let mut state = build_open_state(
             "2014",
+            vec![toggle_ability],
+            vec![toggle_cond],
             vec![fighter, dummy_foe("foe-a", 10, 100)],
             vec![
                 json!({"creature": "gwm-14", "name": "Fighter14", "pos": [1, 1]}),
@@ -523,14 +728,14 @@ fn gwm_2014_toggle_vs_2024_passive_prof_damage() {
         engine::use_ability(
             &mut state,
             "Fighter14",
-            "feat-great-weapon-master",
+            "synth-heavy-stance",
             &UseOptions::default(),
             &mut rng,
             &mut log,
         )
-        .expect("activate 2014 GWM");
+        .expect("activate synthetic heavy stance");
         let fi = state.find_index("Fighter14").unwrap();
-        assert!(state.combatants[fi].has_condition(&state.content, "gwm-power-attack"));
+        assert!(state.combatants[fi].has_condition(&state.content, "synth-heavy-stance-cond"));
 
         log.clear();
         engine::attack(
@@ -542,15 +747,26 @@ fn gwm_2014_toggle_vs_2024_passive_prof_damage() {
             &mut rng,
             &mut log,
         )
-        .expect("attack with 2014 GWM");
+        .expect("attack with toggle heavy stance");
         let joined = log.join("\n");
         assert!(
             joined.contains("-5") && joined.contains("+10"),
-            "2014 GWM should apply -5 hit and +10 damage:\n{joined}"
+            "toggle heavy stance should apply -5 hit and +10 damage:\n{joined}"
         );
     }
 
     {
+        let passive_ability = json!({
+            "id": "synth-heavy-prof",
+            "name": "Heavy Weapon Prof Bonus",
+            "activation": "passive",
+            "modifiers": [{
+                "applies": "damage_roll",
+                "effect": "bonus",
+                "value": "{prof}",
+                "when": {"all": [{"attack_kind": "melee"}, {"attack_has_property": ["heavy"]}]}
+            }]
+        });
         let fighter = json!({
             "id": "gwm-24",
             "name": "Fighter24",
@@ -571,10 +787,12 @@ fn gwm_2014_toggle_vs_2024_passive_prof_damage() {
                 "properties": ["heavy", "two_handed"],
                 "damage": [{"dice": "2d6+4", "type": "slashing"}]
             }],
-            "features": [{"ref": "feat-great-weapon-master"}]
+            "features": [{"ref": "synth-heavy-prof"}]
         });
         let mut state = build_open_state(
             "2024",
+            vec![passive_ability],
+            vec![],
             vec![fighter, dummy_foe("foe-a", 10, 100)],
             vec![
                 json!({"creature": "gwm-24", "name": "Fighter24", "pos": [1, 1]}),
@@ -592,11 +810,11 @@ fn gwm_2014_toggle_vs_2024_passive_prof_damage() {
             &mut rng,
             &mut log,
         )
-        .expect("attack with 2024 GWM");
+        .expect("attack with passive heavy prof bonus");
         let joined = log.join("\n");
         assert!(
             joined.contains("+4") && !joined.contains("-5"),
-            "2024 GWM should add +4 prof damage with no -5 penalty:\n{joined}"
+            "passive heavy prof bonus should add +4 damage with no -5 penalty:\n{joined}"
         );
     }
 }
@@ -626,6 +844,11 @@ fn ignore_cover_on_non_attack_roll_fails_static_check() {
 #[test]
 fn balance_fails_closed_on_invalid_inputs_and_reflects_wounded_party_state() {
     let mut registry = load("2024");
+    assert!(
+        registry.rules.encounter_budget.is_none(),
+        "default SRD 5.2.1 rules.yaml must not embed non-SRD encounter_budget"
+    );
+
     for (id, name) in [("hero-1", "Aria"), ("hero-2", "Bram")] {
         let hero: Creature = from_value(json!({
             "id": id,
@@ -682,6 +905,31 @@ fn balance_fails_closed_on_invalid_inputs_and_reflects_wounded_party_state() {
     registry
         .creatures
         .insert(lethal.id.clone(), lethal, source());
+
+    // Without encounter_budget configured, balance still runs Monte Carlo and leaves static_budget None.
+    let no_budget_report = evaluate_balance(
+        &registry,
+        &BalanceRequest {
+            foes: vec!["bandit-test:2".to_string()],
+            party: vec!["hero-1".to_string(), "hero-2".to_string()],
+            party_state: None,
+            runs: 10,
+            max_rounds: 10,
+            target_tier: None,
+            distance: 20,
+            light: "bright".to_string(),
+            in_lair: false,
+            ai_strategy: AiStrategy::LegacyHeuristic,
+            threads: Some(1),
+            seed: Some(99),
+        },
+    )
+    .expect("balance succeeds even without encounter_budget");
+    assert!(no_budget_report.static_budget.is_none());
+
+    // Attach an original synthetic budget table to verify static_budget integration.
+    registry.rules.encounter_budget = Some(synthetic_budget_rules());
+
     let zero_runs_err = evaluate_balance(
         &registry,
         &BalanceRequest {
@@ -805,8 +1053,8 @@ fn balance_fails_closed_on_invalid_inputs_and_reflects_wounded_party_state() {
 }
 
 #[test]
-fn top_15_feats_present_in_both_editions() {
-    let expected_2014 = [
+fn srd_feat_provenance_excludes_non_srd_phb_feats() {
+    let non_srd_2014 = [
         "feat-alert",
         "feat-tough",
         "feat-lucky",
@@ -824,19 +1072,24 @@ fn top_15_feats_present_in_both_editions() {
         "feat-spell-sniper",
     ];
     let r14 = load("2014");
-    for id in expected_2014 {
+    for id in non_srd_2014 {
         assert!(
-            r14.abilities.get(id).is_some(),
-            "2014 features.yaml missing `{id}`"
+            r14.abilities.get(id).is_none(),
+            "2014 SRD library must not ship non-SRD feat `{id}`"
+        );
+    }
+    for cond in ["gwm-power-attack", "ss-power-shot", "sentinel-halted"] {
+        assert!(
+            r14.conditions.get(cond).is_none(),
+            "2014 SRD library must not ship non-SRD feat condition `{cond}`"
         );
     }
 
-    let expected_2024 = [
-        "feat-alert",
+    let srd_2024_present = ["feat-alert", "feat-savage-attacker"];
+    let non_srd_2024 = [
         "feat-tough",
         "feat-lucky",
         "feat-musician",
-        "feat-savage-attacker",
         "feat-tavern-brawler",
         "feat-war-caster",
         "feat-great-weapon-master",
@@ -849,10 +1102,20 @@ fn top_15_feats_present_in_both_editions() {
         "feat-spell-sniper",
     ];
     let r24 = load("2024");
-    for id in expected_2024 {
+    for id in srd_2024_present {
         assert!(
             r24.abilities.get(id).is_some(),
-            "2024 features.yaml missing `{id}`"
+            "2024 SRD 5.2.1 library missing verified SRD feat `{id}`"
         );
     }
+    for id in non_srd_2024 {
+        assert!(
+            r24.abilities.get(id).is_none(),
+            "2024 SRD library must not ship non-SRD feat `{id}`"
+        );
+    }
+    assert!(
+        r24.conditions.get("sentinel-halted").is_none(),
+        "2024 SRD library must not ship non-SRD feat condition `sentinel-halted`"
+    );
 }
