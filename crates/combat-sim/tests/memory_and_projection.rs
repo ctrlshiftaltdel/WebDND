@@ -4237,8 +4237,8 @@ fn r4_reg1_heal_events_preserve_order_and_redact_enemy_missing_hp() {
             hero_view
                 .events
                 .iter()
-                .any(|e| e.kind == "damage" && e.detail == "Source regains HP"),
-            "non-controlled observer must see redacted heal text: {:?}",
+                .any(|e| e.kind == "heal" && e.detail == "Source regains HP"),
+            "non-controlled observer must see redacted heal text with kind `heal`: {:?}",
             hero_view.events
         );
         hero_views_events.push(hero_view.events);
@@ -4260,8 +4260,8 @@ fn r4_reg1_heal_events_preserve_order_and_redact_enemy_missing_hp() {
             source_view
                 .events
                 .iter()
-                .any(|e| e.kind == "damage" && e.detail == expected_ctrl),
-            "controlled target must see exact regained HP `{expected_ctrl}`: {:?}",
+                .any(|e| e.kind == "heal" && e.detail == expected_ctrl),
+            "controlled target must see exact regained HP `{expected_ctrl}` with kind `heal`: {:?}",
             source_view.events
         );
     }
@@ -4338,17 +4338,17 @@ effects:
         preview: None,
         events: &mixed_events,
     });
-    let ctrl_details: Vec<&str> = source_mixed_view
+    let ctrl_events: Vec<(&str, &str)> = source_mixed_view
         .events
         .iter()
-        .map(|e| e.detail.as_str())
+        .map(|e| (e.kind.as_str(), e.detail.as_str()))
         .collect();
     assert_eq!(
-        ctrl_details,
+        ctrl_events,
         vec![
-            "Source casts blood-mend",
-            "Source takes 4 damage",
-            "Source regains 6 HP",
+            ("cast", "Source casts blood-mend"),
+            ("damage", "Source takes 4 damage"),
+            ("heal", "Source regains 6 HP"),
         ]
     );
 
@@ -4363,17 +4363,17 @@ effects:
         preview: None,
         events: &mixed_events,
     });
-    let hero_details: Vec<&str> = hero_mixed_view
+    let hero_events: Vec<(&str, &str)> = hero_mixed_view
         .events
         .iter()
-        .map(|e| e.detail.as_str())
+        .map(|e| (e.kind.as_str(), e.detail.as_str()))
         .collect();
     assert_eq!(
-        hero_details,
+        hero_events,
         vec![
-            "Source casts blood-mend",
-            "Source takes 4 damage",
-            "Source regains HP",
+            ("cast", "Source casts blood-mend"),
+            ("damage", "Source takes 4 damage"),
+            ("heal", "Source regains HP"),
         ]
     );
 }

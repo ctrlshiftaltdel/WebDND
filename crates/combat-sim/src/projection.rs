@@ -1708,10 +1708,14 @@ fn project_events(
             CombatEventKind::System => continue,
         };
 
-        out.push(ProjectedEvent {
-            kind: format!("{:?}", ev.kind).to_ascii_lowercase(),
-            detail,
-        });
+        let kind = match ev.kind {
+            CombatEventKind::Damage if ev.amount.is_some_and(|amount| amount < 0) => {
+                "heal".to_string()
+            }
+            _ => format!("{:?}", ev.kind).to_ascii_lowercase(),
+        };
+
+        out.push(ProjectedEvent { kind, detail });
     }
 
     out
