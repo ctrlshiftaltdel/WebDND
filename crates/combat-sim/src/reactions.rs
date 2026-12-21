@@ -57,6 +57,30 @@ impl ReactionWindow {
             self.who, self.reaction, self.id, self.id
         )
     }
+
+    pub(crate) fn context(&self) -> &str {
+        &self.context
+    }
+
+    pub(crate) fn rolls_used(&self) -> usize {
+        self.rolls_used
+    }
+
+    pub(crate) fn from_parts(
+        id: String,
+        who: String,
+        reaction: String,
+        context: String,
+        rolls_used: usize,
+    ) -> Self {
+        Self {
+            id,
+            who,
+            reaction,
+            context,
+            rolls_used,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +93,32 @@ pub(crate) struct AnsweredReaction {
 pub(crate) struct DieRoll {
     sides: u32,
     value: u32,
+}
+
+impl DieRoll {
+    pub(crate) fn new(sides: u32, value: u32) -> Self {
+        Self { sides, value }
+    }
+
+    pub(crate) fn sides(&self) -> u32 {
+        self.sides
+    }
+
+    pub(crate) fn value(&self) -> u32 {
+        self.value
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReplayError {
+    DiceDiverged,
+    WindowMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplayOutcome {
+    pub pending: Option<(ReactionWindow, Vec<DieRoll>)>,
+    pub all_rolls: Vec<DieRoll>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +145,10 @@ impl ReactionReplay {
 
     pub fn dice(&self, inner: Box<dyn DiceRng>, prefix: Vec<DieRoll>, seeded: bool) -> ReplayDice {
         ReplayDice::new(inner, prefix, seeded, Arc::clone(&self.roll_count))
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
     }
 
     pub fn ask(&mut self, who: &str, reaction: &str, context: String) -> bool {
@@ -125,23 +179,55 @@ impl ReactionReplay {
         }
     }
 
-    pub fn finish(self, mut dice: ReplayDice) -> Result<Option<(ReactionWindow, Vec<DieRoll>)>> {
-        if self.diverged || dice.diverged || self.next_answer != self.answers.len() {
-            bail!("pending reaction no longer matches the recorded combat event; state unchanged");
+    pub fn finish(self, dice: ReplayDice) -> Result<Option<(ReactionWindow, Vec<DieRoll>)>> {
+        match self.finish_full(dice) {
+            Ok(outcome) => Ok(outcome.pending),
+            Err(_) => {
+                bail!(
+                    "pending reaction no longer matches the recorded combat event; state unchanged"
+                )
+            }
+        }
+    }
+
+    pub(crate) fn finish_full(
+        self,
+        mut dice: ReplayDice,
+    ) -> std::result::Result<ReplayOutcome, ReplayError> {
+        if dice.diverged {
+            return Err(ReplayError::DiceDiverged);
+        }
+        if self.diverged || self.next_answer != self.answers.len() {
+            return Err(ReplayError::WindowMismatch);
         }
         if let Some(window) = self.waiting {
+            if window.rolls_used < dice.prefix_len {
+                return Err(ReplayError::DiceDiverged);
+            }
             // The engine can continue speculatively after asking. Preserve
             // only the rolls that occurred before the choice was offered.
             dice.rolls.truncate(window.rolls_used);
-            return Ok(Some((window, dice.rolls)));
+            let prefix = dice.rolls.clone();
+            return Ok(ReplayOutcome {
+                pending: Some((window, prefix)),
+                all_rolls: dice.rolls,
+            });
         }
-        Ok(None)
+        let consumed = dice.count.load(Ordering::Relaxed);
+        if consumed < dice.prefix_len {
+            return Err(ReplayError::DiceDiverged);
+        }
+        Ok(ReplayOutcome {
+            pending: None,
+            all_rolls: dice.rolls,
+        })
     }
 }
 
 pub(crate) struct ReplayDice {
     inner: Box<dyn DiceRng>,
     rolls: Vec<DieRoll>,
+    prefix_len: usize,
     count: Arc<AtomicUsize>,
     diverged: bool,
 }
@@ -153,17 +239,22 @@ impl ReplayDice {
         seeded: bool,
         count: Arc<AtomicUsize>,
     ) -> Self {
-        let diverged = rolls
+        let mut diverged = rolls
             .iter()
             .any(|roll| roll.value == 0 || roll.value > roll.sides);
         if seeded && !diverged {
             for roll in &rolls {
-                inner.roll_die(roll.sides);
+                if inner.roll_die(roll.sides) != roll.value {
+                    diverged = true;
+                    break;
+                }
             }
         }
+        let prefix_len = rolls.len();
         Self {
             inner,
             rolls,
+            prefix_len,
             count,
             diverged,
         }

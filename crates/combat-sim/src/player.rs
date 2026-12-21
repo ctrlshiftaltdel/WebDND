@@ -10,7 +10,7 @@
 //! that owns `--campaign` (`<save>/combat/campaign.yaml`).
 
 use crate::content::schema::{Creature, CreatureKind, Size};
-use crate::state::{CombatantState, EncounterState};
+use crate::state::{CombatantState, EncounterState, ZoneOrigin};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,21 +59,21 @@ impl PlayerMask {
     /// Name to print for one combatant in the player view. `None` means the
     /// real name is fine (identified, or a PC/NPC the party already knows).
     pub fn name_for(&self, combatant: &CombatantState) -> Option<String> {
-        if matches!(
-            combatant.creature.kind(),
-            CreatureKind::Pc | CreatureKind::Npc
-        ) {
+        self.name_for_identity(&combatant.name, &combatant.creature)
+    }
+
+    fn name_for_identity(&self, name: &str, creature: &Creature) -> Option<String> {
+        if matches!(creature.kind(), CreatureKind::Pc | CreatureKind::Npc) {
             return None;
         }
-        let masked = self.name_for_parts(&combatant.name, &combatant.creature)?;
+        let masked = self.name_for_parts(name, creature)?;
         // "Wolf 1" / "Wolf 2" must stay distinguishable: carry the instance
         // number over to the description ("一只中型野兽 #1").
-        let suffix = combatant
-            .name
+        let suffix = name
             .rsplit_once(' ')
             .map(|(_, n)| n)
             .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-            .filter(|n| !combatant.creature.display_name().ends_with(*n));
+            .filter(|n| !creature.display_name().ends_with(*n));
         Some(match suffix {
             Some(n) => format!("{masked} #{n}"),
             None => masked,
@@ -111,15 +111,23 @@ impl PlayerMask {
     }
 
     /// `(real, masked)` replacements, longest real name first so a name that
-    /// is a prefix of another does not corrupt the longer one.
+    /// is a prefix of another does not corrupt the longer one. Covers both
+    /// active combatants and dismissed/removed ones (e.g. expired summons) so
+    /// re-reading `--player log` after removal never leaks unidentified names.
     pub fn replacements(&self, state: &EncounterState) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for c in &state.combatants {
-            if let Some(masked) = self.name_for(c) {
-                if masked != c.name {
-                    out.push((c.name.clone(), masked));
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut push_if_masked = |name: &str, creature: &Creature| {
+            if let Some(masked) = self.name_for_identity(name, creature) {
+                if masked != name && !out.iter().any(|(real, _)| real == name) {
+                    out.push((name.to_string(), masked));
                 }
             }
+        };
+        for c in &state.combatants {
+            push_if_masked(&c.name, &c.creature);
+        }
+        for dismissed in &state.removed_combatants {
+            push_if_masked(&dismissed.name, &dismissed.creature);
         }
         out.sort_by_key(|(real, _)| std::cmp::Reverse(real.chars().count()));
         out
@@ -362,6 +370,44 @@ pub fn mask_status_json(value: &mut serde_json::Value, state: &EncounterState, m
             if let Some(name) = c.get("name").and_then(|v| v.as_str()).map(str::to_string) {
                 c["name"] = serde_json::Value::String(mask.line(&name, &replacements));
             }
+            if let Some(resources) = c.get_mut("resources").and_then(|v| v.as_object_mut()) {
+                resources.remove(crate::state::LEGENDARY_RESISTANCE_RESOURCE);
+                resources.remove(crate::state::LEGENDARY_ACTIONS_RESOURCE);
+            }
+        }
+    }
+    if let Some(zones) = value.get_mut("zones") {
+        mask_zone_origins(zones, state, mask);
+    }
+}
+
+/// Mask the caster name in `origin` for every zone projection in `value`
+/// (an array, used by both `status --json` and `zone list --json`).
+///
+/// Only a `Caster` origin holds a combatant name; `(x,y)` and scene-zone
+/// origins are positional labels and stay verbatim. A projection whose `id`
+/// no longer matches an active zone is left unchanged.
+pub fn mask_zone_origins(value: &mut serde_json::Value, state: &EncounterState, mask: &PlayerMask) {
+    let replacements = mask.replacements(state);
+    let Some(zones) = value.as_array_mut() else {
+        return;
+    };
+    for zone in zones {
+        let Some(id) = zone.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(active) = state.zones.iter().find(|active| active.id == id) else {
+            continue;
+        };
+        if !matches!(active.origin, ZoneOrigin::Caster { .. }) {
+            continue;
+        }
+        if let Some(origin) = zone
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        {
+            zone["origin"] = serde_json::Value::String(mask.line(&origin, &replacements));
         }
     }
 }

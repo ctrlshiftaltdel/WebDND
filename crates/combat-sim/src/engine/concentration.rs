@@ -8,18 +8,33 @@ pub(super) fn begin_concentration(
     state: &mut EncounterState,
     actor: usize,
     ability: &Ability,
+    cast_level: Option<u32>,
+    log: &mut dyn LogSink,
+) {
+    let mut rng = seeded_rng(0);
+    begin_concentration_with_rng(state, actor, ability, cast_level, &mut rng, log);
+}
+
+pub(super) fn begin_concentration_with_rng(
+    state: &mut EncounterState,
+    actor: usize,
+    ability: &Ability,
+    cast_level: Option<u32>,
+    rng: &mut dyn DiceRng,
     log: &mut dyn LogSink,
 ) {
     let name = state.combatants[actor].name.clone();
     clear_ready_lost_to_concentration(state, actor, ability, log);
     if state.concentration.contains_key(&name) {
-        break_concentration(state, actor, log);
+        break_concentration_with_rng(state, actor, rng, log);
     }
     state.concentration.insert(
         name.clone(),
         crate::state::ConcentrationState {
             ability: Some(ability.id.clone()),
             round: state.round,
+            cast_level,
+            immune_targets: Vec::new(),
         },
     );
     if let Some(condition_id) = state.content.rules.concentration_condition.clone() {
@@ -35,6 +50,7 @@ pub(super) fn begin_concentration(
             None,
             Vec::new(),
             Some(ability.id.clone()),
+            cast_level,
             true,
             &mut rng,
             log,
@@ -83,10 +99,21 @@ pub(super) fn clear_ready_lost_to_concentration(
 /// from other creatures' concentration spells (e.g. a bless it was under), so
 /// `status` no longer lists them.
 pub(super) fn on_death(state: &mut EncounterState, target: usize, log: &mut dyn LogSink) {
+    let mut rng = seeded_rng(0);
+    on_death_with_rng(state, target, &mut rng, log);
+}
+
+pub(super) fn on_death_with_rng(
+    state: &mut EncounterState,
+    target: usize,
+    rng: &mut dyn DiceRng,
+    log: &mut dyn LogSink,
+) {
     let name = state.combatants[target].name.clone();
     clear_ready_if_any(state, target, "dead", log);
     // End the dead creature's own concentration (and its conditions on others).
-    break_concentration(state, target, log);
+    break_concentration_with_rng(state, target, rng, log);
+    forms_env::dismiss_summons_for(state, &name, None, "summoner died", log);
     // Drop conditions the dead creature got from other creatures' concentration.
     let mut kept = Vec::new();
     for condition in state.combatants[target].conditions.drain(..) {
@@ -171,7 +198,7 @@ pub fn attach_long_casts(
             bail!("the encounter's spell, edition or cost differs from the campaign casting");
         }
         ability.id = format!("{CONCENTRATION_PREFIX}{id}");
-        prepared.push((actor, ability));
+        prepared.push((actor, ability, recipe.slot_level));
     }
     for index in 0..state.combatants.len() {
         let name = &state.combatants[index].name;
@@ -185,8 +212,11 @@ pub fn attach_long_casts(
         }
     }
     state.casting = Some(casting);
-    for (actor, ability) in prepared {
-        begin_concentration(state, actor, &ability, log);
+    for (actor, ability, slot_level) in prepared {
+        let cast_level = slot_level
+            .filter(|level| *level > 0)
+            .map(|level| level as u32);
+        begin_concentration(state, actor, &ability, cast_level, log);
     }
     state.refresh_schema_version();
     Ok(())
@@ -219,6 +249,15 @@ pub fn continue_long_cast(
     id: &str,
     log: &mut dyn LogSink,
 ) -> Result<()> {
+    continue_long_cast_with_rng(state, id, &mut seeded_rng(0), log)
+}
+
+pub fn continue_long_cast_with_rng(
+    state: &mut EncounterState,
+    id: &str,
+    rng: &mut dyn DiceRng,
+    log: &mut dyn LogSink,
+) -> Result<()> {
     let (actor, mut cast) = active_long_cast(state, id)?;
     ensure_can_act(state, actor)?;
     if state.current_index() != Some(actor) {
@@ -227,9 +266,35 @@ pub fn continue_long_cast(
     cast.spend_turn(state.round)?;
     let spell = state.combatants[actor]
         .find_owned_ability(&state.content, &cast.progress.recipe.spell_id)?;
-    let marker = check_spell_turn(state, actor, &spell.ability, None)?;
+    let marker = check_spell_turn(state, actor, &spell.ability, None, false)?;
     spend_action(state, actor, Activation::Action, log)?;
     record_spell_turn(state, actor, marker);
+    let has_any_component = spell.ability.spell.as_ref().is_some_and(|s| {
+        s.components.verbal || s.components.somatic || s.components.material.is_some()
+    });
+    if try_spell_cast_reactions(
+        state,
+        SpellCastEvent {
+            caster: actor,
+            ability: &spell.ability,
+            slot_level: cast.progress.recipe.slot_level,
+            spent_cost: None,
+            cast_marker: marker,
+            has_any_component,
+        },
+        rng,
+        log,
+    )? {
+        cast.progress.status = crate::long_cast::CastStatus::Interrupted;
+        state
+            .casting
+            .as_mut()
+            .expect("cast is attached")
+            .casts
+            .insert(id.into(), cast);
+        break_concentration_with_rng(state, actor, rng, log);
+        return Ok(());
+    }
     log.log(format_args!(
         "{} continues `{id}` ({} of {} seconds)",
         state.combatants[actor].name,
@@ -251,6 +316,16 @@ pub fn finish_long_cast(
     confirm_manual: bool,
     log: &mut dyn LogSink,
 ) -> Result<()> {
+    finish_long_cast_with_rng(state, id, confirm_manual, &mut seeded_rng(0), log)
+}
+
+pub fn finish_long_cast_with_rng(
+    state: &mut EncounterState,
+    id: &str,
+    confirm_manual: bool,
+    rng: &mut dyn DiceRng,
+    log: &mut dyn LogSink,
+) -> Result<()> {
     let (actor, mut cast) = active_long_cast(state, id)?;
     ensure_can_act(state, actor)?;
     if state.current_index() != Some(actor) || !cast.progress.ready_to_complete() {
@@ -260,14 +335,44 @@ pub fn finish_long_cast(
         bail!("confirm the long spell's manual effects with --confirm-manual");
     }
     let recipe = &cast.progress.recipe;
+    let cast_level = recipe
+        .slot_level
+        .filter(|level| *level > 0)
+        .map(|level| level as u32);
     let resolved = state.combatants[actor].find_owned_ability(&state.content, &recipe.spell_id)?;
-    let marker = check_spell_turn(state, actor, &resolved.ability, recipe.cost.as_ref())?;
+    let marker = check_spell_turn(state, actor, &resolved.ability, recipe.cost.as_ref(), false)?;
     if let Some(cost) = &recipe.cost {
         if !spend_cost(state, actor, cost, log)? {
             bail!("the spell's resource is no longer available");
         }
     }
     record_spell_turn(state, actor, marker);
+    let has_any_component = resolved.ability.spell.as_ref().is_some_and(|s| {
+        s.components.verbal || s.components.somatic || s.components.material.is_some()
+    });
+    if try_spell_cast_reactions(
+        state,
+        SpellCastEvent {
+            caster: actor,
+            ability: &resolved.ability,
+            slot_level: recipe.slot_level,
+            spent_cost: recipe.cost.as_ref(),
+            cast_marker: marker,
+            has_any_component,
+        },
+        rng,
+        log,
+    )? {
+        cast.progress.status = crate::long_cast::CastStatus::Interrupted;
+        state
+            .casting
+            .as_mut()
+            .expect("cast is attached")
+            .casts
+            .insert(id.into(), cast);
+        break_concentration_with_rng(state, actor, rng, log);
+        return Ok(());
+    }
     cast.progress.status = crate::long_cast::CastStatus::Completed;
     state
         .casting
@@ -276,9 +381,9 @@ pub fn finish_long_cast(
         .casts
         .insert(id.into(), cast);
     if resolved.ability.concentration {
-        begin_concentration(state, actor, &resolved.ability, log);
+        begin_concentration_with_rng(state, actor, &resolved.ability, cast_level, rng, log);
     } else {
-        break_concentration(state, actor, log);
+        break_concentration_with_rng(state, actor, rng, log);
     }
     log.log(format_args!(
         "MANUAL CONFIRMED: completed long casting `{id}`"
@@ -297,6 +402,16 @@ pub(crate) fn interrupt_long_cast(
 }
 
 pub(super) fn break_concentration(state: &mut EncounterState, actor: usize, log: &mut dyn LogSink) {
+    let mut rng = seeded_rng(0);
+    break_concentration_with_rng(state, actor, &mut rng, log);
+}
+
+pub(super) fn break_concentration_with_rng(
+    state: &mut EncounterState,
+    actor: usize,
+    rng: &mut dyn DiceRng,
+    log: &mut dyn LogSink,
+) {
     let name = state.combatants[actor].name.clone();
     let Some(previous) = state.concentration.remove(&name) else {
         return;
@@ -320,7 +435,8 @@ pub(super) fn break_concentration(state: &mut EncounterState, actor: usize, log:
         }
     }
     log.log(format_args!("{name}'s concentration ends"));
-    for combatant in &mut state.combatants {
+    let mut removed_conditions: Vec<(usize, String)> = Vec::new();
+    for (idx, combatant) in state.combatants.iter_mut().enumerate() {
         let mut kept = Vec::new();
         for condition in combatant.conditions.drain(..) {
             if condition.concentration && condition.source.as_deref() == Some(name.as_str()) {
@@ -328,6 +444,7 @@ pub(super) fn break_concentration(state: &mut EncounterState, actor: usize, log:
                     "{} is no longer {}",
                     combatant.name, condition.condition
                 ));
+                removed_conditions.push((idx, condition.condition));
             } else {
                 kept.push(condition);
             }
@@ -339,6 +456,17 @@ pub(super) fn break_concentration(state: &mut EncounterState, actor: usize, log:
             .conditions
             .retain(|condition| !condition.condition.eq_ignore_ascii_case(&condition_id));
     }
+    for (idx, cond_id) in removed_conditions {
+        handle_condition_removed(state, idx, &cond_id, rng, log);
+    }
+    zones::end_concentration_zones_with_rng(state, &name, rng, log);
+    forms_env::dismiss_summons_for(
+        state,
+        &name,
+        previous.ability.as_deref(),
+        "concentration ended",
+        log,
+    );
 }
 
 pub(super) fn concentration_damage_check(
@@ -353,10 +481,12 @@ pub(super) fn concentration_damage_check(
         return Ok(());
     }
     let dc = 10.max(damage / 2);
-    let (mode, bonuses, advantages, disadvantages, auto_fail) = save_modifiers(
+    let conc_tags = vec!["concentration".to_string()];
+    let (mode, bonuses, advantages, disadvantages, auto_fail) = save_modifiers_with_tags(
         state,
         target,
         AbilityName::Con,
+        &conc_tags,
         &score_context(&state.combatants[target]),
         rng,
     )?;
@@ -364,7 +494,7 @@ pub(super) fn concentration_damage_check(
         log.log(format_args!(
             "{name} automatically fails the concentration save (DC {dc})"
         ));
-        break_concentration(state, target, log);
+        break_concentration_with_rng(state, target, rng, log);
         return Ok(());
     }
     let bonus = state.combatants[target].save_bonus(AbilityName::Con);
@@ -384,7 +514,7 @@ pub(super) fn concentration_damage_check(
         if result.total >= dc { "PASS" } else { "FAIL" }
     ));
     if result.total < dc {
-        break_concentration(state, target, log);
+        break_concentration_with_rng(state, target, rng, log);
     }
     Ok(())
 }

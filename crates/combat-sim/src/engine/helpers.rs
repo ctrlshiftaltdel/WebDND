@@ -33,9 +33,26 @@ pub(super) fn source_context(
 ) -> ExprContext {
     let mut context = score_context(&state.combatants[actor]);
     if let Some(source) = source {
+        if let Some(source_idx) = source.condition_source {
+            if let Some(spellcasting) = &state.combatants[source_idx].creature.spellcasting {
+                let modifier = state.combatants[source_idx]
+                    .creature
+                    .ability_modifier(spellcasting.ability);
+                let attack = spellcasting.attack.unwrap_or(
+                    state.combatants[source_idx].creature.proficiency_bonus() + modifier,
+                );
+                let dc = spellcasting.dc.unwrap_or(
+                    8 + state.combatants[source_idx].creature.proficiency_bonus() + modifier,
+                );
+                context = context.with_spellcasting(Some(modifier), Some(attack), Some(dc));
+            }
+        }
         context = context.with_params(source.params.clone());
         if let Some(slot) = slot_level.or(source.slot_level) {
             context = context.with_slot_level(slot);
+        }
+        if let Some(amount) = source.amount {
+            context = context.with_amount(amount);
         }
     } else if let Some(slot) = slot_level {
         context = context.with_slot_level(slot);
@@ -68,7 +85,7 @@ pub(super) fn roll_value(
     Ok((formula, record))
 }
 
-pub(super) fn ability_name_from_attack_kind(
+pub(crate) fn ability_name_from_attack_kind(
     kind: AttackKind,
     creature: &CombatantState,
 ) -> Option<AbilityName> {
@@ -113,8 +130,45 @@ pub(super) fn has_flag(state: &EncounterState, index: usize, flag: ConditionFlag
     false
 }
 
-pub(super) fn is_incapacitated(state: &EncounterState, index: usize) -> bool {
+pub(crate) fn is_incapacitated(state: &EncounterState, index: usize) -> bool {
     has_flag(state, index, ConditionFlag::Incapacitated)
+}
+
+pub(super) fn has_condition_property<F>(state: &EncounterState, index: usize, pred: F) -> bool
+where
+    F: Fn(&crate::content::schema::ConditionDef) -> bool,
+{
+    let combatant = &state.combatants[index];
+    if combatant.conditions.is_empty() {
+        return false;
+    }
+    let mut stack: Vec<&str> = combatant
+        .conditions
+        .iter()
+        .map(|active| active.condition.as_str())
+        .collect();
+    let mut seen: Vec<&str> = Vec::with_capacity(stack.len());
+    while let Some(id) = stack.pop() {
+        if seen.iter().any(|known| known.eq_ignore_ascii_case(id)) {
+            continue;
+        }
+        seen.push(id);
+        if let Some(def) = state.content.conditions.get(id) {
+            if pred(def) {
+                return true;
+            }
+            stack.extend(def.implies.iter().map(String::as_str));
+        }
+    }
+    false
+}
+
+pub(super) fn ignores_difficult_terrain(state: &EncounterState, index: usize) -> bool {
+    has_condition_property(state, index, |def| def.movement.ignore_difficult_terrain)
+}
+
+pub(super) fn has_speed_doubled(state: &EncounterState, index: usize) -> bool {
+    has_condition_property(state, index, |def| def.movement.speed_doubled)
 }
 
 /// The condition id used for the additive exhaustion level.
@@ -135,9 +189,10 @@ pub(super) fn exact_index(state: &EncounterState, name: &str) -> Option<usize> {
         .position(|combatant| combatant.name.eq_ignore_ascii_case(name))
 }
 
-/// Effective HP maximum after 2014 level-4 exhaustion.
+/// Effective HP maximum after max-HP reductions and 2014 level-4 exhaustion.
 pub fn effective_max_hp(state: &EncounterState, index: usize) -> i32 {
-    let base = state.combatants[index].max_hp.max(1);
+    let base =
+        (state.combatants[index].max_hp - state.combatants[index].max_hp_reduction.max(0)).max(1);
     let halved_from = state
         .content
         .rules
@@ -334,9 +389,37 @@ pub(super) fn ensure_not_charmed_target(
     Ok(())
 }
 
+pub(super) fn effects_have_teleport(effects: &[Effect]) -> bool {
+    effects.iter().any(|effect| match effect {
+        Effect::Teleport(_) => true,
+        Effect::Save(save) => {
+            effects_have_teleport(&save.on_fail) || effects_have_teleport(&save.on_success)
+        }
+        Effect::Choice(branches) => branches.iter().any(|branch| effects_have_teleport(branch)),
+        Effect::If(branch) => {
+            effects_have_teleport(&branch.then) || effects_have_teleport(&branch.otherwise)
+        }
+        _ => false,
+    })
+}
+
+pub(super) fn effects_have_attack(effects: &[Effect]) -> bool {
+    effects.iter().any(|effect| match effect {
+        Effect::Attack(_) => true,
+        Effect::Save(save) => {
+            effects_have_attack(&save.on_fail) || effects_have_attack(&save.on_success)
+        }
+        Effect::Choice(branches) => branches.iter().any(|branch| effects_have_attack(branch)),
+        Effect::If(branch) => {
+            effects_have_attack(&branch.then) || effects_have_attack(&branch.otherwise)
+        }
+        _ => false,
+    })
+}
+
 pub(super) fn effects_have_damage(effects: &[Effect]) -> bool {
     effects.iter().any(|effect| match effect {
-        Effect::Damage(_) => true,
+        Effect::Damage(_) | Effect::Kill(_) => true,
         Effect::Attack(attack) => {
             !attack.damage.is_empty()
                 || effects_have_damage(&attack.on_hit)
@@ -346,11 +429,39 @@ pub(super) fn effects_have_damage(effects: &[Effect]) -> bool {
             effects_have_damage(&save.on_fail) || effects_have_damage(&save.on_success)
         }
         Effect::Choice(branches) => branches.iter().any(|branch| effects_have_damage(branch)),
+        Effect::If(branch) => {
+            effects_have_damage(&branch.then) || effects_have_damage(&branch.otherwise)
+        }
         _ => false,
     })
 }
 
+pub(crate) fn is_controlled_mount(state: &EncounterState, index: usize) -> bool {
+    let mount_name = &state.combatants[index].name;
+    state
+        .combatants
+        .iter()
+        .enumerate()
+        .any(|(rider_idx, rider)| {
+            !rider.dormant
+                && !rider.is_dead()
+                && rider.hp > 0
+                && !is_incapacitated(state, rider_idx)
+                && rider.mount.as_ref().is_some_and(|link| {
+                    link.controlled && link.mount_name.eq_ignore_ascii_case(mount_name)
+                })
+        })
+}
+
 pub(super) fn ensure_can_act(state: &EncounterState, index: usize) -> Result<()> {
+    ensure_mobile_actor(state, index)?;
+    if is_controlled_mount(state, index) {
+        bail!("a controlled mount can only Dash, Disengage or Dodge");
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_mobile_actor(state: &EncounterState, index: usize) -> Result<()> {
     let combatant = &state.combatants[index];
     if combatant.dormant {
         bail!(
@@ -370,6 +481,54 @@ pub(super) fn ensure_can_act(state: &EncounterState, index: usize) -> Result<()>
     Ok(())
 }
 
+pub(crate) fn is_untargetable(state: &EncounterState, index: usize) -> bool {
+    state.combatants[index].conditions.iter().any(|active| {
+        state
+            .content
+            .conditions
+            .get(&active.condition)
+            .is_some_and(|def| def.targeting.untargetable)
+    })
+}
+
+pub(crate) fn actor_cannot_target_others(state: &EncounterState, actor: usize) -> bool {
+    state.combatants[actor].conditions.iter().any(|active| {
+        state
+            .content
+            .conditions
+            .get(&active.condition)
+            .is_some_and(|def| def.targeting.cannot_target_others)
+    })
+}
+
+pub(crate) fn actor_is_silenced(state: &EncounterState, actor: usize) -> bool {
+    let by_condition = state.combatants[actor].conditions.iter().any(|active| {
+        state
+            .content
+            .conditions
+            .get(&active.condition)
+            .is_some_and(|def| def.targeting.blocks_verbal_spells)
+    });
+    by_condition || zones::combatant_in_silenced_zone(state, actor)
+}
+
+pub(super) fn ensure_can_target_other(
+    state: &EncounterState,
+    actor: usize,
+    target: usize,
+) -> Result<()> {
+    if actor == target {
+        return Ok(());
+    }
+    if actor_cannot_target_others(state, actor) {
+        bail!(
+            "`{}` cannot target or affect creatures outside its enclosure",
+            state.combatants[actor].name
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn ensure_targetable(state: &EncounterState, index: usize) -> Result<()> {
     let combatant = &state.combatants[index];
     if combatant.dormant {
@@ -381,9 +540,41 @@ pub(super) fn ensure_targetable(state: &EncounterState, index: usize) -> Result<
     if combatant.is_dead() {
         bail!("`{}` is already dead", combatant.name);
     }
+    if is_untargetable(state, index) {
+        bail!(
+            "`{}` is untargetable (banished or removed from the battlefield)",
+            combatant.name
+        );
+    }
     Ok(())
 }
 
 pub(super) fn hostile_to(state: &EncounterState, a: usize, b: usize) -> bool {
     state.combatants[a].side != state.combatants[b].side
+}
+
+/// Effective ability range in feet, applying `spell.cantrip_scaling.range_by_character_level`
+/// when present for the actor's level (e.g. 2024 Spare the Dying: 15/30/60/120 ft).
+pub(super) fn effective_ability_range(
+    state: &EncounterState,
+    actor: usize,
+    ability: &Ability,
+) -> Option<i32> {
+    if let Some(table) = ability
+        .spell
+        .as_ref()
+        .and_then(|s| s.cantrip_scaling.as_ref())
+        .map(|c| &c.range_by_character_level)
+        .filter(|t| !t.is_empty())
+    {
+        let level = state.combatants[actor]
+            .creature
+            .level
+            .unwrap_or(1)
+            .clamp(1, i32::from(u8::MAX)) as u8;
+        if let Some((_, &scaled)) = table.iter().rev().find(|(&tier, _)| level >= tier) {
+            return Some(scaled);
+        }
+    }
+    ability.range
 }

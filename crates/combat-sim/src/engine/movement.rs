@@ -140,6 +140,13 @@ pub fn move_to_at(
     if combatant.is_dead() || combatant.hp <= 0 {
         bail!("`{}` cannot move", combatant.name);
     }
+    // F1: reject before any path-specific work so the move has zero side effects.
+    if movement_forbidden(state, index) || effective_speed(state, index) <= 0 {
+        bail!(
+            "`{}` cannot move: its Speed is 0 or it is incapacitated",
+            combatant.name
+        );
+    }
     if spatial_query_enabled(state)
         && state
             .space()
@@ -154,7 +161,7 @@ pub fn move_to_at(
     let Some(space) = state.space() else {
         bail!("this state has no scene");
     };
-    let blocked: Vec<Position> = state
+    let mut blocked: Vec<Position> = state
         .combatants
         .iter()
         .enumerate()
@@ -167,6 +174,14 @@ pub fn move_to_at(
         })
         .map(|(_, combatant)| combatant.position())
         .collect();
+    if let crate::space::SpaceView::Grid(grid_space) = &space {
+        for (x, y) in zones::blocking_zone_cells(state, grid_space.map(), index, 0) {
+            let pos = Position::Cell { x, y };
+            if pos != start {
+                blocked.push(pos);
+            }
+        }
+    }
     let route = space
         .move_route(&start, &destination, &blocked)
         .ok_or_else(|| anyhow!("no path to the destination"))?;
@@ -178,6 +193,7 @@ pub fn move_to_at(
     }
     let name = state.combatants[index].name.clone();
     let mut current = start;
+    let mut zone_move_accum = BTreeMap::new();
     for step in route {
         if state.combatants[index].is_dead() || state.combatants[index].hp <= 0 {
             break;
@@ -192,7 +208,14 @@ pub fn move_to_at(
         }
         if step.elevation_change > 0 {
             if let Some(climb) = &step.climb {
-                if !roll_climb(state, index, climb, rng, log)? {
+                let hands_free_climb = state.combatants[index].conditions.iter().any(|active| {
+                    state
+                        .content
+                        .conditions
+                        .get(&active.condition)
+                        .is_some_and(|def| def.movement.climb_speed_equals_walk)
+                });
+                if !hands_free_climb && !roll_climb(state, index, climb, rng, log)? {
                     log.log(format_args!(
                         "{name} fails the climb and stops at {}",
                         state.combatants[index].zone
@@ -209,12 +232,12 @@ pub fn move_to_at(
         }
         // 2024 PHB: climbing (up or down) costs 1 extra foot per foot unless the
         // creature has a Climb Speed.
-        let climb_extra =
-            if step.elevation_change != 0 && state.combatants[index].creature.speed().climb <= 0 {
-                step.elevation_change.abs()
-            } else {
-                0
-            };
+        let climb_extra = if step.elevation_change != 0 && effective_climb_speed(state, index) <= 0
+        {
+            step.elevation_change.abs()
+        } else {
+            0
+        };
         if climb_extra > 0 {
             log.log(format_args!(
                 "{name} climbs {} ft {}: +{climb_extra} ft movement (no Climb Speed)",
@@ -226,7 +249,44 @@ pub fn move_to_at(
                 }
             ));
         }
-        state.combatants[index].speed_left -= step.cost + climb_extra;
+        let ignore_dt = ignores_difficult_terrain(state, index);
+        let step_cost = if ignore_dt {
+            step.edge_distance
+        } else {
+            step.cost
+        };
+        state.combatants[index].speed_left -= step_cost + climb_extra;
+        let flying = matches!(
+            state.combatants[index].vertical_state().flight,
+            FlightState::Flying | FlightState::Hovering
+        );
+        let step_displacement_ft = if matches!(step.position, Position::Cell { .. }) {
+            5
+        } else {
+            step_cost
+        };
+        if !flying && !ignore_dt && zones::position_is_zone_difficult(state, &step.position) {
+            let already_difficult = matches!(
+                step.position,
+                Position::Cell { x, y }
+                    if state
+                        .scene
+                        .as_deref()
+                        .and_then(GridMap::parse)
+                        .and_then(|grid| grid.cell_at(x, y).map(|cell| cell.difficult))
+                        .unwrap_or(false)
+            );
+            if !already_difficult {
+                state.combatants[index].speed_left -= step_displacement_ft;
+                log.log(format_args!(
+                    "{name} moves through difficult terrain (+{step_displacement_ft} ft)"
+                ));
+            }
+        }
+        if !flying && has_flag(state, index, ConditionFlag::StandUpHalfSpeed) {
+            state.combatants[index].speed_left -= step_displacement_ft;
+            log.log(format_args!("{name} crawls (+{step_displacement_ft} ft)"));
+        }
         let (from_label, to_label) = {
             let space = state.space();
             let from_label = state.combatants[index].zone.clone();
@@ -243,16 +303,33 @@ pub fn move_to_at(
             Position::Cell { x, y } => state.combatants[index].set_cell(*x, *y, to_label.clone()),
             Position::Zone { zone } => state.combatants[index].set_zone(zone.clone()),
         }
+        forms_env::sync_mounted_position(state, index);
         log.log(format_args!(
-            "{name} moves {from_label} -> {to_label} ({} ft)",
-            step.cost
+            "{name} moves {from_label} -> {to_label} ({step_cost} ft)",
         ));
         fire_enter_triggers(state, index, &step.position, rng, log)?;
+        zones::fire_move(
+            state,
+            index,
+            &from_position,
+            0,
+            &step.position,
+            0,
+            step_displacement_ft,
+            Some(&mut zone_move_accum),
+            rng,
+            log,
+        )?;
         run_enter_reach_triggers(state, index, &from_position, rng, log);
         if state.combatants[index].position() != step.position {
             log.log(format_args!(
                 "{name}'s movement stops after a readied response moved them"
             ));
+            break;
+        }
+        // R4: a zone hook may have removed the mover's ability to move.
+        if movement_forbidden(state, index) {
+            log.log(format_args!("{name} can no longer move and stops"));
             break;
         }
         current = step.position;
@@ -272,6 +349,7 @@ pub fn move_to_at(
 pub(super) fn spatial_movement_map(
     state: &EncounterState,
     grid: &GridMap,
+    mover: usize,
     plane_z: i32,
     flying: bool,
 ) -> Result<MovementMap> {
@@ -281,6 +359,9 @@ pub(super) fn spatial_movement_map(
         .and_then(|scene| scene.cell_height_ft)
         .unwrap_or(10)
         .max(1);
+    let difficult_zones = zones::difficult_zone_cells(state, grid);
+    let blocked_zones = zones::blocking_zone_cells(state, grid, mover, plane_z);
+    let ignore_dt = ignores_difficult_terrain(state, mover);
     let mut cells = Vec::with_capacity((grid.width * grid.height) as usize);
     for y in 0..grid.height {
         for x in 0..grid.width {
@@ -290,9 +371,13 @@ pub(super) fn spatial_movement_map(
             let floor = cell.elevation.unwrap_or(0);
             let mut movement = MovementCell::open();
             movement.elevation_ft = if flying { plane_z } else { floor };
-            movement.difficult = cell.difficult && !flying;
+            movement.difficult =
+                (cell.difficult || difficult_zones.contains(&(x, y))) && !flying && !ignore_dt;
             if flying && floor > plane_z {
                 // A flyer cannot pass through a floor above its feet.
+                movement.blocked = true;
+            }
+            if blocked_zones.contains(&(x, y)) {
                 movement.blocked = true;
             }
             if cell.wall {
@@ -345,6 +430,145 @@ pub(super) fn spatial_movement_map(
         }
     }
     MovementMap::new(grid.width, grid.height, cells).map_err(|error| anyhow!(error.to_string()))
+}
+
+/// Reusable spatial route checker for AI movement planning so candidate
+/// destinations match [`spatial_move_to_at`] (including 2014 alternating 5/10
+/// diagonals and flight altitude) without rebuilding the movement map per cell.
+pub(crate) struct SpatialRouteQuery {
+    grid: GridMap,
+    profile: SpatialProfile,
+    mover: SpatialBody,
+    occupants: Vec<TraversalCreature>,
+    map: MovementMap,
+    flying: bool,
+    crawling: bool,
+    start_z: i32,
+}
+
+impl SpatialRouteQuery {
+    pub(crate) fn cost_within(&self, destination: &Position, budget: i32) -> Option<i32> {
+        let Position::Cell {
+            x: dest_x,
+            y: dest_y,
+        } = destination
+        else {
+            return None;
+        };
+        let dest_floor = self.grid.cell_at(*dest_x, *dest_y)?.elevation.unwrap_or(0);
+        if !self.flying && self.grid.is_wall(*dest_x, *dest_y) {
+            return None;
+        }
+        let goal_z = if self.flying {
+            self.start_z
+        } else {
+            dest_floor
+        };
+        let goal_pose = SpatialPose {
+            cell: CellPos {
+                x: *dest_x,
+                y: *dest_y,
+                z: goal_z,
+            },
+            footprint: self.mover.pose.footprint,
+            facing: self.mover.pose.facing,
+        };
+        let planner = MovementPlanner::new(&self.map, &self.profile, &self.mover)
+            .with_occupants(&self.occupants);
+        let plan = planner.path(&goal_pose, budget.max(0)).ok()?;
+        match plan.outcome {
+            PlanOutcome::Reached(path) => {
+                let crawl_extra = if self.crawling {
+                    (path.steps.len() as i32).saturating_mul(5)
+                } else {
+                    0
+                };
+                let total = path.total_cost_ft.saturating_add(crawl_extra);
+                (total <= budget.max(0)).then_some(total)
+            }
+            PlanOutcome::OverBudget(_) | PlanOutcome::Unreachable { .. } => None,
+        }
+    }
+}
+
+pub(crate) fn spatial_route_query(
+    state: &EncounterState,
+    index: usize,
+) -> Option<SpatialRouteQuery> {
+    if !spatial_query_enabled(state)
+        || !state
+            .space()
+            .is_some_and(|space| space.mode() == SceneMode::Grid)
+    {
+        return None;
+    }
+    let scene = state.scene.as_deref()?;
+    let grid = GridMap::parse(scene)?;
+    let profile = state.effective_spatial_profile();
+    let start_pose = state.combatants.get(index)?.spatial_pose()?;
+    let start_floor = grid
+        .cell_at(start_pose.cell.x, start_pose.cell.y)?
+        .elevation
+        .unwrap_or(0);
+    let vertical = state.combatants[index].vertical_state();
+    let flying = matches!(vertical.flight, FlightState::Flying | FlightState::Hovering);
+    let start_z = if flying {
+        start_pose
+            .cell
+            .z
+            .max(start_floor.saturating_add(vertical.altitude_ft))
+    } else {
+        start_floor
+    };
+    let mut mover = spatial_body_for(state, index)?;
+    mover.pose = SpatialPose {
+        cell: CellPos {
+            x: start_pose.cell.x,
+            y: start_pose.cell.y,
+            z: start_z,
+        },
+        footprint: start_pose.footprint,
+        facing: start_pose.facing,
+    };
+    let mover_side = state.combatants[index].side.clone();
+    let occupants: Vec<TraversalCreature> = state
+        .combatants
+        .iter()
+        .enumerate()
+        .filter(|(other, combatant)| {
+            *other != index && !combatant.dormant && !combatant.is_dead() && combatant.hp > 0
+        })
+        .filter_map(|(other, combatant)| {
+            spatial_body_for(state, other).map(|body| {
+                TraversalCreature::new(
+                    body,
+                    combatant.side == mover_side,
+                    is_incapacitated(state, other),
+                )
+            })
+        })
+        .collect();
+    let crawling = !flying && has_flag(state, index, ConditionFlag::StandUpHalfSpeed);
+    let map = spatial_movement_map(state, &grid, index, start_z, flying).ok()?;
+    Some(SpatialRouteQuery {
+        grid,
+        profile,
+        mover,
+        occupants,
+        map,
+        flying,
+        crawling,
+        start_z,
+    })
+}
+
+pub(crate) fn spatial_route_cost(
+    state: &EncounterState,
+    index: usize,
+    destination: &Position,
+    budget: i32,
+) -> Option<i32> {
+    spatial_route_query(state, index)?.cost_within(destination, budget)
 }
 
 /// P3-backed grid movement. The path is validated before any state change and
@@ -438,14 +662,27 @@ pub(super) fn spatial_move_to_at(
             })
         })
         .collect();
-    let map = spatial_movement_map(state, &grid, start_z, flying)?;
+    let map = spatial_movement_map(state, &grid, index, start_z, flying)?;
     let planner = MovementPlanner::new(&map, &profile, &mover).with_occupants(&occupants);
     let budget = state.combatants[index].speed_left.max(0);
     let plan = planner
         .path(&goal_pose, budget)
         .map_err(|error| anyhow!(error.to_string()))?;
+    let crawling = !flying && has_flag(state, index, ConditionFlag::StandUpHalfSpeed);
     let path = match plan.outcome {
-        PlanOutcome::Reached(path) => path,
+        PlanOutcome::Reached(path) => {
+            if crawling {
+                let total_with_crawl = path
+                    .total_cost_ft
+                    .saturating_add((path.steps.len() as i32).saturating_mul(5));
+                if total_with_crawl > budget {
+                    bail!(
+                        "cannot move to ({dest_x},{dest_y}): crawling needs {total_with_crawl} ft but only {budget} ft of movement remains"
+                    );
+                }
+            }
+            path
+        }
         PlanOutcome::OverBudget(path) => {
             bail!(
                 "cannot move to ({dest_x},{dest_y}): the route needs {} ft but only {budget} ft of movement remains",
@@ -476,8 +713,20 @@ pub(super) fn spatial_move_to_at(
         .space()
         .and_then(|space| space.zone_of(&current_position))
         .unwrap_or_else(|| OPEN_ZONE.to_string());
+    let mut zone_move_accum = BTreeMap::new();
+    let mut zone_slowed = false;
     for (applied_steps, step) in path.steps.into_iter().enumerate() {
         if state.combatants[index].is_dead() || state.combatants[index].hp <= 0 {
+            break;
+        }
+        // R3: a zone hook may have reduced `speed_left` mid-route. Stop at the
+        // current cell instead of walking the pre-planned path into negatives.
+        let step_crawl_extra = if crawling { 5 } else { 0 };
+        if zone_slowed && state.combatants[index].speed_left < step.cost_ft + step_crawl_extra {
+            log.log(format_args!(
+                "{name} stops at ({},{}) after a zone reduced the remaining movement",
+                current_pose.cell.x, current_pose.cell.y
+            ));
             break;
         }
         if !no_oa {
@@ -511,6 +760,7 @@ pub(super) fn spatial_move_to_at(
         let zone = grid.zone_at(x, y).unwrap_or_else(|| OPEN_ZONE.to_string());
         state.combatants[index].set_cell(x, y, zone.clone());
         state.combatants[index].pose = Some(step.to);
+        forms_env::sync_mounted_position(state, index);
         let floor = grid
             .cell_at(x, y)
             .map(|cell| cell.elevation.unwrap_or(0))
@@ -524,21 +774,50 @@ pub(super) fn spatial_move_to_at(
             .validate()
             .map_err(|error| anyhow!(error.to_string()))?;
         state.combatants[index].vertical = Some(vertical);
-        state.combatants[index].speed_left -= step.cost_ft;
-        log.log(format_args!(
-            "{name} moves {previous_zone} -> {zone} ({} ft)",
-            step.cost_ft
-        ));
+        state.combatants[index].speed_left -= step.cost_ft + step_crawl_extra;
+        if crawling {
+            log.log(format_args!(
+                "{name} crawls {previous_zone} -> {zone} ({} ft; +5 ft crawling)",
+                step.cost_ft + step_crawl_extra
+            ));
+        } else {
+            log.log(format_args!(
+                "{name} moves {previous_zone} -> {zone} ({} ft)",
+                step.cost_ft
+            ));
+        }
         if zone != previous_zone {
             fire_enter_triggers(state, index, &Position::cell(x, y), rng, log)?;
             previous_zone = zone;
         }
+        let speed_before_hooks = state.combatants[index].speed_left;
+        zones::fire_move(
+            state,
+            index,
+            &current_position,
+            current_pose.cell.z,
+            &Position::cell(x, y),
+            step.to.cell.z,
+            5,
+            Some(&mut zone_move_accum),
+            rng,
+            log,
+        )?;
+        if state.combatants[index].speed_left < speed_before_hooks {
+            zone_slowed = true;
+        }
         run_enter_reach_triggers(state, index, &current_position, rng, log);
+        enforce_max_source_distance(state, log);
         let expected = Position::cell(x, y);
         if state.combatants[index].position() != expected {
             log.log(format_args!(
                 "{name}'s movement stops after a readied response moved them"
             ));
+            break;
+        }
+        // R4: a zone hook may have removed the mover's ability to move.
+        if movement_forbidden(state, index) {
+            log.log(format_args!("{name} can no longer move and stops"));
             break;
         }
         current_pose = step.to;
@@ -596,7 +875,7 @@ pub(super) fn spatial_forced_move(
     let profile = state.effective_spatial_profile();
     let vertical = state.combatants[target].vertical_state();
     let flying = matches!(vertical.flight, FlightState::Flying | FlightState::Hovering);
-    let map = spatial_movement_map(state, &grid, mover_body.pose.cell.z, flying)?;
+    let map = spatial_movement_map(state, &grid, target, mover_body.pose.cell.z, flying)?;
     let occupants: Vec<TraversalCreature> = state
         .combatants
         .iter()
@@ -628,7 +907,13 @@ pub(super) fn spatial_forced_move(
             ))
         })
         .unwrap_or_else(|| OPEN_ZONE.to_string());
+    let mut zone_move_accum = BTreeMap::new();
+    let mut prev_z_ft = mover_body.pose.cell.z;
     for step in plan.steps {
+        // S-a: a lethal area hook or a readied response ends the push.
+        if state.combatants[target].is_dead() || state.combatants[target].hp <= 0 {
+            break;
+        }
         let before = state.combatants[target].position();
         let x = step.to.cell.x;
         let y = step.to.cell.y;
@@ -653,7 +938,26 @@ pub(super) fn spatial_forced_move(
             fire_enter_triggers(state, target, &Position::cell(x, y), rng, log)?;
             previous_zone = zone;
         }
+        zones::fire_move(
+            state,
+            target,
+            &before,
+            prev_z_ft,
+            &Position::cell(x, y),
+            step.to.cell.z,
+            5,
+            Some(&mut zone_move_accum),
+            rng,
+            log,
+        )?;
+        prev_z_ft = step.to.cell.z;
         run_enter_reach_triggers(state, target, &before, rng, log);
+        if state.combatants[target].is_dead()
+            || state.combatants[target].hp <= 0
+            || state.combatants[target].position() != Position::cell(x, y)
+        {
+            break;
+        }
     }
     if let Some(reason) = plan.stopped_by {
         log.log(format_args!(
@@ -673,14 +977,14 @@ pub(super) fn roll_climb(
 ) -> Result<bool> {
     let skill = climb.skill.clone();
     let base = state.combatants[index].skill_bonus(&skill);
-    let (mode, advantages, disadvantages) =
-        check_modifiers(state, index, ability_from_text(&skill), &skill);
+    let (mode, bonuses, advantages, disadvantages) =
+        check_modifiers(state, index, ability_from_text(&skill), &skill, rng);
     let result = roll_d20(
         state,
         index,
         base,
         mode,
-        Vec::new(),
+        bonuses,
         advantages,
         disadvantages,
         rng,
@@ -694,6 +998,12 @@ pub(super) fn roll_climb(
         if success { "PASS" } else { "FAIL" }
     ));
     Ok(success)
+}
+
+/// R4: whether a condition flag forbids further voluntary movement.
+pub(super) fn movement_forbidden(state: &EncounterState, index: usize) -> bool {
+    has_flag(state, index, ConditionFlag::SpeedZero)
+        || has_flag(state, index, ConditionFlag::Incapacitated)
 }
 
 pub(super) fn is_disengaged(state: &EncounterState, index: usize) -> bool {
@@ -741,6 +1051,7 @@ pub(super) fn opportunity_attacks(
                 && combatant.is_active()
                 && combatant.side != state.combatants[mover].side
                 && combatant.has_reaction(state.round)
+                && !is_controlled_mount(state, *index)
                 && !has_flag(state, *index, ConditionFlag::NoReactions)
                 && !has_flag(state, *index, ConditionFlag::NoOpportunityAttacks)
                 && !is_incapacitated(state, *index)
@@ -799,7 +1110,15 @@ pub(super) fn opportunity_attacks(
         {
             continue;
         }
-        let profile = AttackProfile::from_attack(&attack);
+        let profile = if attack.id.eq_ignore_ascii_case("unarmed")
+            || attack.id.eq_ignore_ascii_case("unarmed-strike")
+        {
+            // A character sheet's `unarmed` entry may carry a flat damage
+            // number; the edition rules own the real unarmed strike profile.
+            super::actions::unarmed_profile(state, hostile)?
+        } else {
+            AttackProfile::from_attack(&attack)
+        };
         state.combatants[hostile].reaction_round = Some(state.round);
         log.log(format_args!(
             "{} makes an opportunity attack against {}",
@@ -955,6 +1274,7 @@ pub(super) fn fire_enter_triggers(
             damage_scale: 1.0,
             has_advantage: false,
             has_disadvantage: false,
+            dc_override: None,
         };
         for occupant in occupants {
             let context = EffectContext {

@@ -17,6 +17,8 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 pub mod ai;
+pub mod balance;
+pub mod budget;
 pub mod campaign_time;
 pub mod cli;
 pub mod content;
@@ -26,9 +28,11 @@ pub mod engine;
 pub mod fsutil;
 pub mod integrity;
 pub mod long_cast;
+pub mod memory;
 pub mod party;
 pub mod player;
 pub mod playtest;
+pub mod projection;
 mod reactions;
 pub mod roll;
 pub mod service;

@@ -18,9 +18,12 @@ pub(super) struct AttackProfile {
     pub(super) mastery: Option<String>,
     pub(super) reroll_damage_below: Option<u32>,
     pub(super) damage_die_min: Option<u32>,
-    /// Flat adjustment applied once to the first damage part (off-hand
-    /// attacks remove a positive ability modifier).
+    /// Flat adjustment applied once to the first damage part (off-hand and
+    /// extra adjacent mastery attacks remove a positive ability modifier).
     pub(super) damage_modifier: i32,
+    /// Optional label printed next to `damage_modifier` in damage roll logs.
+    pub(super) damage_modifier_label: Option<String>,
+    pub(super) half_on_miss: bool,
     pub(super) on_hit: Vec<Effect>,
     pub(super) on_miss: Vec<Effect>,
     pub(super) tags: Vec<String>,
@@ -42,6 +45,8 @@ impl AttackProfile {
             reroll_damage_below: attack.reroll_damage_below,
             damage_die_min: attack.damage_die_min,
             damage_modifier: 0,
+            damage_modifier_label: None,
+            half_on_miss: false,
             on_hit: attack.on_hit.clone(),
             on_miss: Vec::new(),
             tags: Vec::new(),
@@ -72,6 +77,8 @@ impl AttackProfile {
             reroll_damage_below: None,
             damage_die_min: None,
             damage_modifier: 0,
+            damage_modifier_label: None,
+            half_on_miss: effect.half_on_miss,
             on_hit: effect.on_hit.clone(),
             on_miss: effect.on_miss.clone(),
             tags: source.tags.clone(),
@@ -87,6 +94,20 @@ impl AttackProfile {
         }
     }
 
+    pub(super) fn effective_ability(&self, combatant: &CombatantState) -> Option<AbilityName> {
+        if let Some(ability) = self.ability {
+            return Some(ability);
+        }
+        if is_spell_attack(&self.tags, &self.to_hit) {
+            return combatant
+                .creature
+                .spellcasting
+                .as_ref()
+                .map(|sc| sc.ability);
+        }
+        ability_name_from_attack_kind(self.kind, combatant)
+    }
+
     pub(super) fn attack_modifier(&self, combatant: &CombatantState) -> i32 {
         self.ability
             .map(|ability| combatant.creature.ability_modifier(ability))
@@ -98,17 +119,26 @@ impl AttackProfile {
     }
 }
 
+pub(crate) fn is_spell_attack(tags: &[String], to_hit: &ExprValue) -> bool {
+    tags.iter().any(|t| t.eq_ignore_ascii_case("spell"))
+        || to_hit.as_text().contains("{spell_attack}")
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct EffectSource {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) tags: Vec<String>,
     pub(super) slot_level: Option<i32>,
+    pub(super) amount: Option<i32>,
+    pub(super) empowered_rerolls: Option<u32>,
     pub(super) concentration: bool,
     pub(super) params: BTreeMap<String, String>,
     pub(super) duration: Option<Duration>,
     pub(super) range: Option<i32>,
     pub(super) modifiers: Vec<Modifier>,
+    pub(super) record_save_immunity: bool,
+    pub(super) condition_source: Option<usize>,
 }
 
 impl EffectSource {
@@ -118,6 +148,8 @@ impl EffectSource {
             name: ability.display_name().to_string(),
             tags: ability.tags.clone(),
             slot_level: ability.slot_level,
+            amount: None,
+            empowered_rerolls: None,
             concentration: ability.concentration,
             params: params
                 .iter()
@@ -126,6 +158,11 @@ impl EffectSource {
             duration: ability.duration.clone(),
             range: ability.range,
             modifiers: ability.modifiers.clone(),
+            record_save_immunity: ability
+                .sustained_action
+                .as_ref()
+                .is_some_and(|spec| spec.immune_on_save_success),
+            condition_source: None,
         }
     }
 }
@@ -197,6 +234,8 @@ pub(super) fn bonus_text(terms: &[BonusTerm]) -> String {
             .unwrap_or(&term.record.text);
         if base.parse::<i32>().is_ok() {
             text.push_str(&format!("{}[{}]", signed(term.record.total), term.label));
+        } else if let Some(neg) = base.strip_prefix('-') {
+            text.push_str(&format!("-{neg}[{}]", term.label));
         } else {
             text.push_str(&format!("+{base}[{}]", term.label));
         }
@@ -329,6 +368,40 @@ pub(super) fn ensure_cover_allows(
     Ok(())
 }
 
+fn attacker_ignores_cover(
+    state: &EncounterState,
+    attacker: usize,
+    target: usize,
+    attack: &AttackFacts,
+) -> bool {
+    if !has_modifier_sources(state, attacker) {
+        return false;
+    }
+    let context = PredicateContext {
+        self_idx: attacker,
+        actor: attacker,
+        target: Some(target),
+        attacker: Some(attacker),
+        linked: None,
+        source: None,
+        attack: attack.clone(),
+        has_advantage: false,
+        has_disadvantage: false,
+        damage_dealt: 0,
+        slot_level: None,
+        current_attack_total: None,
+        current_ac: None,
+        ability: attack.ability,
+        skill: None,
+        damage_type: None,
+        source_tags: attack.tags.clone(),
+        source_has_any_component: false,
+    };
+    collect_modifiers(state, attacker, ModifierApplies::AttackRoll, &context, None)
+        .iter()
+        .any(|collected| collected.modifier.effect == ModifierEffect::IgnoreCover)
+}
+
 pub(super) fn effective_ac(
     state: &EncounterState,
     target: usize,
@@ -338,16 +411,20 @@ pub(super) fn effective_ac(
     let combatant = &state.combatants[target];
     let mut ac = combatant.creature.ac();
     let mut terms = Vec::new();
+    let ignore_partial_cover = attacker
+        .filter(|&a| a != target)
+        .is_some_and(|a| attacker_ignores_cover(state, a, target, attack));
     if !has_modifier_sources(state, target) {
         if let Some(attacker) = attacker {
             if attacker != target {
                 let cover = cover_between(state, attacker, target);
                 if cover != Cover::None {
                     match cover_bonus(cover, &state.content.rules) {
-                        Some(bonus) => {
+                        Some(bonus) if !ignore_partial_cover => {
                             ac += bonus;
                             terms.push((bonus, cover_label(cover).to_string()));
                         }
+                        Some(_) => {}
                         None => bail!(
                             "`{}` has total cover from `{}`",
                             combatant.name,
@@ -374,18 +451,45 @@ pub(super) fn effective_ac(
         current_attack_total: None,
         current_ac: None,
         ability: attack.ability,
+        skill: None,
         damage_type: None,
         source_tags: attack.tags.clone(),
+        source_has_any_component: false,
     };
+    let mut min_floor: Option<(i32, String)> = None;
     for collected in collect_modifiers(state, target, ModifierApplies::Ac, &context, None) {
-        if collected.modifier.effect == ModifierEffect::Bonus {
-            if let Some(value) = &collected.modifier.value {
-                let expr_context = score_context(combatant);
-                let (_, expression) = evaluate_value(&expr_context, value)?;
-                let bonus = expression.modifier;
-                ac += bonus;
-                terms.push((bonus, collected.label));
+        match collected.modifier.effect {
+            ModifierEffect::Bonus | ModifierEffect::Penalty => {
+                if let Some(value) = &collected.modifier.value {
+                    let expr_context = score_context(combatant);
+                    let (_, expression) = evaluate_value(&expr_context, value)?;
+                    let delta = if collected.modifier.effect == ModifierEffect::Penalty {
+                        -expression.modifier
+                    } else {
+                        expression.modifier
+                    };
+                    ac += delta;
+                    terms.push((delta, collected.label));
+                }
             }
+            ModifierEffect::Minimum => {
+                if let Some(value) = &collected.modifier.value {
+                    let expr_context = score_context(combatant);
+                    let (_, expression) = evaluate_value(&expr_context, value)?;
+                    let floor = expression.modifier;
+                    if min_floor.as_ref().is_none_or(|(best, _)| floor > *best) {
+                        min_floor = Some((floor, collected.label));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some((floor, label)) = min_floor {
+        if floor > ac {
+            let bump = floor - ac;
+            ac = floor;
+            terms.push((bump, label));
         }
     }
     if let Some(attacker) = attacker {
@@ -393,10 +497,11 @@ pub(super) fn effective_ac(
             let cover = cover_between(state, attacker, target);
             if cover != Cover::None {
                 match cover_bonus(cover, &state.content.rules) {
-                    Some(bonus) => {
+                    Some(bonus) if !ignore_partial_cover => {
                         ac += bonus;
                         terms.push((bonus, cover_label(cover).to_string()));
                     }
+                    Some(_) => {}
                     None => bail!(
                         "`{}` has total cover from `{}`",
                         combatant.name,
@@ -431,9 +536,7 @@ pub(super) fn forecast_profile(
     let fast_path = source.is_none()
         && !has_modifier_sources(state, attacker)
         && !has_modifier_sources(state, target);
-    let attack_ability = profile
-        .ability
-        .or_else(|| ability_name_from_attack_kind(profile.kind, &state.combatants[attacker]));
+    let attack_ability = profile.effective_ability(&state.combatants[attacker]);
     let attacker_context = PredicateContext {
         self_idx: attacker,
         actor: attacker,
@@ -449,8 +552,10 @@ pub(super) fn forecast_profile(
         current_attack_total: None,
         current_ac: None,
         ability: attack_ability,
+        skill: None,
         damage_type: None,
         source_tags: profile.tags.clone(),
+        source_has_any_component: false,
     };
     let target_context = PredicateContext {
         self_idx: target,
@@ -467,11 +572,13 @@ pub(super) fn forecast_profile(
         current_attack_total: None,
         current_ac: None,
         ability: attack_ability,
+        skill: None,
         damage_type: None,
         source_tags: profile.tags.clone(),
+        source_has_any_component: false,
     };
     let mut has_advantage = false;
-    let mut has_disadvantage = false;
+    let mut has_disadvantage = heavy_encumbrance(state, attacker, attack_ability);
     let mut auto_crit = false;
     if !fast_path {
         for collected in collect_modifiers(
@@ -553,6 +660,12 @@ pub(super) fn forecast_profile(
             in_range = false;
         }
     }
+    let is_melee_forecast = profile.kind == AttackKind::Melee
+        || (profile.kind == AttackKind::MeleeOrRanged && in_range);
+    let (flank_bonus, flank_adv) = flanking_forecast(state, attacker, target, is_melee_forecast);
+    if flank_adv {
+        has_advantage = true;
+    }
     let mode = RollMode::from_flags(has_advantage, has_disadvantage);
     let advantage = mode == RollMode::Advantage;
     let disadvantage = mode == RollMode::Disadvantage;
@@ -574,7 +687,8 @@ pub(super) fn forecast_profile(
     );
     let to_hit = evaluate_value(&context, &profile.to_hit)
         .map(|(_, expression)| expression.modifier)
-        .unwrap_or(0);
+        .unwrap_or(0)
+        + flank_bonus;
     AttackForecast {
         to_hit,
         ac,
@@ -606,12 +720,34 @@ pub fn simple_attack_forecast(
     reach: i32,
     range: Option<[i32; 2]>,
 ) -> AttackForecast {
+    simple_attack_forecast_with_ability(
+        state,
+        attacker,
+        target,
+        to_hit,
+        kind,
+        ability_name_from_attack_kind(kind, &state.combatants[attacker]),
+        reach,
+        range,
+    )
+}
+
+pub(crate) fn simple_attack_forecast_with_ability(
+    state: &EncounterState,
+    attacker: usize,
+    target: usize,
+    to_hit: i32,
+    kind: AttackKind,
+    ability: Option<AbilityName>,
+    reach: i32,
+    range: Option<[i32; 2]>,
+) -> AttackForecast {
     let space = state.space();
     let mut ac = state.combatants[target].creature.ac();
     let mut in_range = true;
     let mut total_cover = false;
     let mut has_advantage = false;
-    let mut has_disadvantage = false;
+    let mut has_disadvantage = heavy_encumbrance(state, attacker, ability);
     let attacker_position = state.combatants[attacker].position_ref();
     let target_position = state.combatants[target].position_ref();
     if let Some(space) = space.as_ref() {
@@ -662,6 +798,12 @@ pub fn simple_attack_forecast(
     if total_cover {
         in_range = false;
     }
+    let is_melee_forecast =
+        kind == AttackKind::Melee || (kind == AttackKind::MeleeOrRanged && in_range);
+    let (flank_bonus, flank_adv) = flanking_forecast(state, attacker, target, is_melee_forecast);
+    if flank_adv {
+        has_advantage = true;
+    }
     let mode = RollMode::from_flags(has_advantage, has_disadvantage);
     let advantage = mode == RollMode::Advantage;
     let disadvantage = mode == RollMode::Disadvantage;
@@ -671,7 +813,7 @@ pub fn simple_attack_forecast(
         RollMode::Disadvantage => 0.0025,
     };
     AttackForecast {
-        to_hit,
+        to_hit: to_hit + flank_bonus,
         ac,
         advantage,
         disadvantage,
@@ -696,6 +838,8 @@ pub fn forecast_attack_effect(
         name: "forecast".to_string(),
         tags: tags.to_vec(),
         slot_level,
+        amount: None,
+        empowered_rerolls: None,
         concentration: false,
         params: params
             .iter()
@@ -704,6 +848,8 @@ pub fn forecast_attack_effect(
         duration: None,
         range,
         modifiers: Vec::new(),
+        record_save_immunity: false,
+        condition_source: None,
     };
     let profile = AttackProfile::from_effect(effect, &source, range);
     forecast_profile(state, attacker, target, &profile, Some(&source))
@@ -760,7 +906,7 @@ pub fn save_fail_chance(
 ) -> f64 {
     let combatant = &state.combatants[target];
     let mut has_advantage = false;
-    let mut has_disadvantage = false;
+    let mut has_disadvantage = heavy_encumbrance(state, target, Some(ability));
     let mut auto_fail = false;
     let mut bonus = 0.0;
     if has_modifier_sources(state, target) {
@@ -779,20 +925,35 @@ pub fn save_fail_chance(
             current_attack_total: None,
             current_ac: None,
             ability: Some(ability),
+            skill: None,
             damage_type: None,
             source_tags: Vec::new(),
+            source_has_any_component: false,
         };
         for collected in collect_modifiers(state, target, ModifierApplies::Save, &context, None) {
             match collected.modifier.effect {
                 ModifierEffect::Advantage => has_advantage = true,
                 ModifierEffect::Disadvantage => has_disadvantage = true,
                 ModifierEffect::AutoFail => auto_fail = true,
-                ModifierEffect::Bonus => {
+                ModifierEffect::Bonus | ModifierEffect::Penalty => {
                     if let Some(value) = &collected.modifier.value {
-                        if let Ok(average) =
-                            average_expression(state, target, value, &BTreeMap::new(), None, None)
-                        {
-                            bonus += average;
+                        let expr_owner = collected.expr_owner.unwrap_or(target);
+                        if let Ok(mut average) = average_expression(
+                            state,
+                            expr_owner,
+                            value,
+                            &BTreeMap::new(),
+                            None,
+                            None,
+                        ) {
+                            if let Some(min_val) = collected.modifier.min_value {
+                                average = average.max(f64::from(min_val));
+                            }
+                            if collected.modifier.effect == ModifierEffect::Penalty {
+                                bonus -= average;
+                            } else {
+                                bonus += average;
+                            }
                         }
                     }
                 }
@@ -898,8 +1059,10 @@ pub fn damage_multiplier(
         current_attack_total: None,
         current_ac: None,
         ability: None,
+        skill: None,
         damage_type: Some(damage_type.to_string()),
         source_tags: source_tags.to_vec(),
+        source_has_any_component: false,
     };
     for collected in collect_modifiers(state, target, ModifierApplies::DamageTaken, &context, None)
     {
@@ -931,6 +1094,35 @@ pub fn use_planned_ability(
     rng: &mut dyn DiceRng,
     log: &mut dyn LogSink,
 ) -> Result<()> {
+    use_planned_ability_with_sustain(
+        state,
+        actor,
+        resolved,
+        targets,
+        zone_center,
+        option,
+        slot_level,
+        false,
+        rng,
+        log,
+    )
+}
+
+/// Resolves an already-resolved ability directly, optionally reactivating an
+/// active concentration `sustained_action` without spending a spell slot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn use_planned_ability_with_sustain(
+    state: &mut EncounterState,
+    actor: usize,
+    resolved: &ResolvedAbility,
+    targets: &[usize],
+    zone_center: Option<&Position>,
+    option: Option<usize>,
+    slot_level: Option<i32>,
+    sustain: bool,
+    rng: &mut dyn DiceRng,
+    log: &mut dyn LogSink,
+) -> Result<()> {
     let source = EffectSource::from_ability(&resolved.ability, &resolved.params);
     let options = AttackOptions::default();
     // The AI passes a position, not a creature identity; treat it as a cell
@@ -949,7 +1141,8 @@ pub fn use_planned_ability(
         &options,
         option,
         &CastParams {
-            slot_level,
+            slot_level: if sustain { None } else { slot_level },
+            sustain,
             ..CastParams::default()
         },
         AbilitySettlement {
@@ -1071,6 +1264,7 @@ pub(super) fn attack_at_with_limit(
 ) -> Result<()> {
     ensure_can_act(state, attacker_index)?;
     ensure_targetable(state, target_index)?;
+    ensure_can_target_other(state, attacker_index, target_index)?;
     ensure_not_charmed_target(state, attacker_index, target_index, true)?;
     if attacker_index == target_index {
         bail!("a creature cannot attack itself");
@@ -1081,6 +1275,12 @@ pub(super) fn attack_at_with_limit(
             state.combatants[target_index].name,
             state.combatants[attacker_index].name
         );
+    }
+    if options.use_bi {
+        ensure_bonus_die_available(state, attacker_index)?;
+    }
+    if options.use_inspiration {
+        ensure_inspiration_available(state, attacker_index)?;
     }
     if options.multi {
         if max_attacks.is_some() {
@@ -1166,13 +1366,18 @@ pub(super) fn attack_at_with_limit(
             if attacks > 1 {
                 log.log(format_args!("attack {attack_number}/{attacks}"));
             }
+            let step_options = AttackOptions {
+                use_bi: attack_number == 1 && options.use_bi,
+                use_inspiration: attack_number == 1 && options.use_inspiration,
+                ..*options
+            };
             resolve_attack(
                 state,
                 attacker_index,
                 target_index,
                 &profile,
                 None,
-                options,
+                &step_options,
                 rng,
                 log,
                 true,
@@ -1241,19 +1446,80 @@ pub(super) fn resolve_named_entry(
     )
 }
 
+/// Read-only mirror of [`spend_action_with_tags`] for action-economy checks.
+pub(crate) fn can_spend_action_with_tags(
+    state: &EncounterState,
+    index: usize,
+    activation: Activation,
+    tags: &[String],
+) -> bool {
+    match activation {
+        Activation::Action => {
+            if !state.combatants[index].action_used {
+                return true;
+            }
+            if state.combatants[index].extra_actions == 0 {
+                return false;
+            }
+            !state.combatants[index]
+                .extra_action_exclude_tags
+                .iter()
+                .any(|excluded| tags.iter().any(|t| t.eq_ignore_ascii_case(excluded)))
+        }
+        Activation::Bonus => {
+            !has_flag(state, index, ConditionFlag::NoBonusActions)
+                && !state.combatants[index].bonus_action_used
+        }
+        Activation::Free => true,
+        Activation::Reaction | Activation::Passive | Activation::Legendary | Activation::Lair => {
+            false
+        }
+    }
+}
+
 pub(super) fn spend_action(
     state: &mut EncounterState,
     index: usize,
     activation: Activation,
     log: &mut dyn LogSink,
 ) -> Result<()> {
+    spend_action_with_tags(state, index, activation, &[], log)
+}
+
+pub(super) fn spend_action_with_tags(
+    state: &mut EncounterState,
+    index: usize,
+    activation: Activation,
+    tags: &[String],
+    log: &mut dyn LogSink,
+) -> Result<()> {
     match activation {
         Activation::Action => {
             if state.combatants[index].action_used {
-                bail!(
-                    "`{}` has already used an action this turn",
-                    state.combatants[index].name
-                );
+                if state.combatants[index].extra_actions == 0 {
+                    bail!(
+                        "`{}` has already used an action this turn",
+                        state.combatants[index].name
+                    );
+                }
+                if let Some(blocked) = state.combatants[index]
+                    .extra_action_exclude_tags
+                    .iter()
+                    .find(|excluded| tags.iter().any(|t| t.eq_ignore_ascii_case(excluded)))
+                {
+                    bail!(
+                        "`{}` cannot spend its extra action on a `{blocked}` action",
+                        state.combatants[index].name
+                    );
+                }
+                state.combatants[index].extra_actions -= 1;
+                if state.combatants[index].extra_actions == 0 {
+                    state.combatants[index].extra_action_exclude_tags.clear();
+                }
+                state.combatants[index]
+                    .once_used
+                    .retain(|key, _| !key.starts_with(ATTACK_SLOT_PREFIX));
+                return Ok(());
             }
             // A whole-action path cannot inherit stale Attack action slots.
             state.combatants[index]
@@ -1262,6 +1528,12 @@ pub(super) fn spend_action(
             state.combatants[index].action_used = true;
         }
         Activation::Bonus => {
+            if has_flag(state, index, ConditionFlag::NoBonusActions) {
+                bail!(
+                    "`{}` cannot take bonus actions right now",
+                    state.combatants[index].name
+                );
+            }
             if state.combatants[index].bonus_action_used {
                 bail!(
                     "`{}` has already used a bonus action this turn",
@@ -1273,7 +1545,7 @@ pub(super) fn spend_action(
         Activation::Reaction => {
             spend_reaction(state, index, log)?;
         }
-        Activation::Free | Activation::Passive => {}
+        Activation::Free | Activation::Passive | Activation::Legendary | Activation::Lair => {}
     }
     Ok(())
 }
@@ -1311,24 +1583,56 @@ pub(super) fn attack_slots_used(state: &EncounterState, index: usize) -> u32 {
     .unwrap_or(u32::MAX)
 }
 
+/// Read-only mirror of [`begin_attack_slots`] returning how many weapon-attack
+/// slots remain available this turn (including open Extra Attack slots or a
+/// fresh Attack action via `extra_actions`).
+pub(crate) fn remaining_attack_slots(state: &EncounterState, index: usize) -> u32 {
+    let total = 1u32.saturating_add(extra_attack_count(state, index));
+    let used = attack_slots_used(state, index);
+    if !state.combatants[index].action_used {
+        return total;
+    }
+    if used > 0 && used < total {
+        return total - used;
+    }
+    if state.combatants[index].extra_actions > 0 {
+        return total;
+    }
+    0
+}
+
 /// Starts or continues the Attack action and returns how many attacks remain.
 ///
 /// A creature that has not used an action this turn starts the Attack action
 /// and gets `1 + extra_attacks` slots. A creature in the middle of that Attack
 /// action (marked with `turn:attack-action:slot:*`) gets the remaining slots.
-/// Any other action already used this turn fails closed.
+/// If the primary Action is spent but `extra_actions > 0`, consuming one extra
+/// action starts a fresh Attack action.
 pub(super) fn begin_attack_slots(state: &mut EncounterState, index: usize) -> Result<u32> {
     let total = 1u32.saturating_add(extra_attack_count(state, index));
     let used = attack_slots_used(state, index);
     let name = state.combatants[index].name.clone();
     if state.combatants[index].action_used {
+        if used > 0 && used < total {
+            return Ok(total - used);
+        }
+        if state.combatants[index].extra_actions > 0 {
+            state.combatants[index].extra_actions -= 1;
+            if state.combatants[index].extra_actions == 0 {
+                state.combatants[index].extra_action_exclude_tags.clear();
+            }
+            state.combatants[index]
+                .once_used
+                .retain(|key, _| !key.starts_with(ATTACK_SLOT_PREFIX));
+            state.combatants[index]
+                .once_used
+                .insert(turn_key("attack_action_taken"), state.round);
+            return Ok(total);
+        }
         if used == 0 {
             bail!("`{name}` has already used an action this turn");
         }
-        if used >= total {
-            bail!("`{name}` has no Attack action attacks left this turn");
-        }
-        return Ok(total - used);
+        bail!("`{name}` has no Attack action attacks left this turn");
     }
     if used > 0 {
         // A manual action reset opened a new turn without the normal start-of-
@@ -1338,6 +1642,9 @@ pub(super) fn begin_attack_slots(state: &mut EncounterState, index: usize) -> Re
             .retain(|key, _| !key.starts_with(ATTACK_SLOT_PREFIX));
     }
     state.combatants[index].action_used = true;
+    state.combatants[index]
+        .once_used
+        .insert(turn_key("attack_action_taken"), state.round);
     Ok(total)
 }
 

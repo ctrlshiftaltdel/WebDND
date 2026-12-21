@@ -13,10 +13,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::content::schema::ZoneSide;
 use crate::dice::RollMode;
 use crate::engine::{self, AttackOptions, UnarmedOptions, UseOptions};
 use crate::reactions::PendingCommand;
 use crate::roll::RollOutcome;
+use crate::space::Facing;
 use crate::state::EncounterState;
 
 use super::context::Context;
@@ -100,9 +102,15 @@ pub struct AttackRequest {
     #[serde(default)]
     pub offhand: bool,
     #[serde(default)]
+    pub adjacent: bool,
+    #[serde(default)]
     pub one: bool,
     #[serde(default)]
     pub force: bool,
+    #[serde(default)]
+    pub use_bi: bool,
+    #[serde(default)]
+    pub use_inspiration: bool,
 }
 
 /// One cast (or `use`) of an owned ability.
@@ -133,6 +141,40 @@ pub struct CastRequest {
     pub nonlethal: bool,
     #[serde(default)]
     pub force: bool,
+    /// Creatures the new persistent zone never affects (`cast --exempt`).
+    #[serde(default)]
+    pub exempt: Vec<String>,
+    /// `cast --unanchored`: the zone collapses at the caster's next turn.
+    #[serde(default)]
+    pub unanchored: bool,
+    /// `cast --ring`: place a `line` zone as a ring wall.
+    #[serde(default)]
+    pub ring: bool,
+    /// `cast --side near|far`: selected side of a wall.
+    #[serde(default)]
+    pub side: Option<ZoneSide>,
+    /// `cast --facing north|east|south|west`: a straight wall's near-side
+    /// normal.
+    #[serde(default)]
+    pub facing: Option<Facing>,
+    /// `cast --no-legendary-resist`: suppress automatic Legendary Resistance on failed saves.
+    #[serde(default)]
+    pub no_legendary_resist: bool,
+    /// `cast --use-legendary-resist`: explicitly spend Legendary Resistance on failed saves.
+    #[serde(default)]
+    pub use_legendary_resist: bool,
+    /// `cast --sustain`: reactivate an ongoing concentration ability without spending a slot.
+    #[serde(default)]
+    pub sustain: bool,
+    /// `cast --amount N`: variable pool spend amount.
+    #[serde(default)]
+    pub amount: Option<u32>,
+    /// `cast --metamagic`: applied Metamagic kind.
+    #[serde(default)]
+    pub metamagic: Option<crate::content::schema::MetamagicKind>,
+    /// `cast --scroll`: cast from a Spell Scroll.
+    #[serde(default)]
+    pub scroll: bool,
 }
 
 /// Answer to a pending reaction.
@@ -237,8 +279,11 @@ impl AttackRequest {
                 "nonlethal": self.nonlethal,
                 "unarmed": self.unarmed,
                 "offhand": self.offhand,
+                "adjacent": self.adjacent,
                 "one": self.one,
                 "force": self.force,
+                "use_bi": self.use_bi,
+                "use_inspiration": self.use_inspiration,
             }
         })
     }
@@ -262,6 +307,17 @@ impl CastRequest {
                 "no_reactions": self.no_reactions,
                 "nonlethal": self.nonlethal,
                 "force": self.force,
+                "exempt": self.exempt,
+                "unanchored": self.unanchored,
+                "ring": self.ring,
+                "side": self.side,
+                "facing": self.facing,
+                "no_legendary_resist": self.no_legendary_resist,
+                "use_legendary_resist": self.use_legendary_resist,
+                "sustain": self.sustain,
+                "amount": self.amount,
+                "metamagic": self.metamagic,
+                "scroll": self.scroll,
             }
         })
     }
@@ -395,6 +451,8 @@ fn run_attack(
                     no_reactions: request.no_reactions,
                     nonlethal: request.nonlethal,
                     one: request.one,
+                    use_bi: request.use_bi,
+                    use_inspiration: request.use_inspiration,
                 };
                 return engine::attack_unarmed(state, &attacker, &target, &options, rng, lines);
             }
@@ -408,8 +466,24 @@ fn run_attack(
                     multi: false,
                     no_reactions: request.no_reactions,
                     nonlethal: request.nonlethal,
+                    use_bi: request.use_bi,
+                    use_inspiration: request.use_inspiration,
                 };
                 return engine::attack_offhand_with_options(
+                    state, &attacker, &target, attack, &options, rng, lines,
+                );
+            }
+            if request.adjacent {
+                let options = AttackOptions {
+                    advantage: request.adv,
+                    disadvantage: request.dis,
+                    multi: false,
+                    no_reactions: request.no_reactions,
+                    nonlethal: request.nonlethal,
+                    use_bi: request.use_bi,
+                    use_inspiration: request.use_inspiration,
+                };
+                return engine::attack_adjacent_with_options(
                     state, &attacker, &target, attack, &options, rng, lines,
                 );
             }
@@ -419,6 +493,8 @@ fn run_attack(
                 multi: request.multi,
                 no_reactions: request.no_reactions,
                 nonlethal: request.nonlethal,
+                use_bi: request.use_bi,
+                use_inspiration: request.use_inspiration,
             };
             if request.one {
                 return engine::attack_one(state, &attacker, &target, attack, &options, rng, lines);
@@ -472,6 +548,19 @@ fn run_cast(
                 disadvantage: request.dis,
                 no_reactions: request.no_reactions,
                 nonlethal: request.nonlethal,
+                zone: crate::engine::ZoneCastOptions {
+                    exempt: request.exempt.clone(),
+                    unanchored: request.unanchored,
+                    ring: request.ring,
+                    side: request.side,
+                    facing: request.facing,
+                },
+                no_legendary_resist: request.no_legendary_resist,
+                use_legendary_resist: request.use_legendary_resist,
+                sustain: request.sustain,
+                amount: request.amount,
+                metamagic: request.metamagic,
+                scroll: request.scroll,
             };
             state.nonlethal_request = request.nonlethal;
             engine::use_ability_with_manual_confirmation(

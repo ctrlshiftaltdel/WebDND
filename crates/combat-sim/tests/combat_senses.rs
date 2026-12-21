@@ -284,6 +284,7 @@ fn encounter(registry: ContentRegistry, id: &str) -> EncounterState {
             ],
             party_zone: None,
             adds: Vec::new(),
+            in_lair: false,
         },
     )
     .expect("synthetic encounter should build")
@@ -357,8 +358,10 @@ fn active_condition(condition: &str) -> ActiveCondition {
         save_ends: None,
         ends_on: Vec::new(),
         created_by: None,
+        cast_level: None,
         concentration: false,
         applied_round: 0,
+        charges: None,
         notes: None,
     }
 }

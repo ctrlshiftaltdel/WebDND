@@ -426,6 +426,7 @@ fn encounter_state(party: &[&str]) -> EncounterState {
         party: party.iter().map(|name| name.to_string()).collect(),
         party_zone: None,
         adds: Vec::<AddSpec>::new(),
+        in_lair: false,
     };
     EncounterState::from_encounter(registry(), &options)
         .expect("spell fixture encounter should build")
@@ -1315,4 +1316,854 @@ fn ready_setup_pays_the_ref_override_for_spell_abilities() {
         1,
         "ready setup pays the overridden pact cost"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Counterspell (CS-1..CS-4, docs/SPELLCASTING.md §9)
+// ---------------------------------------------------------------------------
+
+fn counterspell_ability_2014() -> Value {
+    json!({
+        "id": "counterspell",
+        "name": "Counterspell",
+        "tags": ["spell", "abjuration"],
+        "activation": "reaction",
+        "cost": {"resource": "spell-slot-3", "amount": 1},
+        "slot_level": 3,
+        "range": 60,
+        "target": {"type": "self"},
+        "triggers": [{
+            "on": "on_spell_cast",
+            "reaction": true,
+            "when": {"attacker_within": 60},
+            "effects": [{
+                "interrupt_spell": {
+                    "auto_max_level": 3,
+                    "scale_with_slot": true,
+                    "check": {"ability": "spellcasting", "dc_base": 10, "plus_source_level": true},
+                    "cancel": {"refund_slot": false, "waste_action": true}
+                }
+            }]
+        }],
+        "spell": {
+            "level": 3,
+            "school": "abjuration",
+            "casting_time": {"amount": 1, "unit": "reaction"},
+            "components": {"verbal": false, "somatic": true},
+            "ritual": false,
+            "classes": ["wizard"],
+            "range_text": "60 feet",
+            "duration_text": "Instantaneous"
+        }
+    })
+}
+
+fn counterspell_ability_2024() -> Value {
+    json!({
+        "id": "counterspell",
+        "name": "Counterspell",
+        "tags": ["spell", "abjuration"],
+        "activation": "reaction",
+        "cost": {"resource": "spell-slot-3", "amount": 1},
+        "slot_level": 3,
+        "range": 60,
+        "target": {"type": "self"},
+        "triggers": [{
+            "on": "on_spell_cast",
+            "reaction": true,
+            "when": {"all": [{"attacker_within": 60}, {"source_has_any_component": true}]},
+            "effects": [{
+                "interrupt_spell": {
+                    "auto_max_level": null,
+                    "scale_with_slot": false,
+                    "save": {"ability": "con", "dc": "{spell_dc}"},
+                    "cancel": {"refund_slot": true, "waste_action": true, "clear_turn_marker": true}
+                }
+            }]
+        }],
+        "spell": {
+            "level": 3,
+            "school": "abjuration",
+            "casting_time": {"amount": 1, "unit": "reaction"},
+            "components": {"verbal": false, "somatic": true},
+            "ritual": false,
+            "classes": ["wizard"],
+            "range_text": "60 feet",
+            "duration_text": "Instantaneous"
+        }
+    })
+}
+
+fn counterspell_registry(ruleset: &str) -> ContentRegistry {
+    let mut reg = registry();
+    reg.ruleset = ruleset.to_string();
+    insert_ability(
+        &mut reg,
+        if ruleset == "2014" {
+            counterspell_ability_2014()
+        } else {
+            counterspell_ability_2024()
+        },
+    );
+    insert_ability(
+        &mut reg,
+        json!({
+            "id": "blast-3", "name": "Blast 3", "tags": ["spell"],
+            "activation": "action",
+            "cost": {"resource": "spell-slot-3", "amount": 1},
+            "slot_level": 3, "range": 60,
+            "target": enemy_target(),
+            "effects": [attack_damage("6d6", "fire")],
+            "spell": {
+                "level": 3, "school": "evocation",
+                "casting_time": {"amount": 1, "unit": "action"},
+                "components": {"verbal": true, "somatic": true},
+                "ritual": false, "classes": ["wizard"],
+                "range_text": "60 feet", "duration_text": "Instantaneous"
+            }
+        }),
+    );
+    insert_ability(
+        &mut reg,
+        json!({
+            "id": "blast-5", "name": "Blast 5", "tags": ["spell"],
+            "activation": "action",
+            "cost": {"resource": "spell-slot-5", "amount": 1},
+            "slot_level": 5, "range": 60,
+            "target": enemy_target(),
+            "effects": [attack_damage("8d6", "fire")],
+            "spell": {
+                "level": 5, "school": "evocation",
+                "casting_time": {"amount": 1, "unit": "action"},
+                "components": {"verbal": true, "somatic": true},
+                "ritual": false, "classes": ["wizard"],
+                "range_text": "60 feet", "duration_text": "Instantaneous"
+            }
+        }),
+    );
+    insert_ability(
+        &mut reg,
+        json!({
+            "id": "silent-bolt", "name": "Silent Bolt", "tags": ["spell"],
+            "activation": "action",
+            "cost": {"resource": "spell-slot-3", "amount": 1},
+            "slot_level": 3, "range": 60,
+            "target": enemy_target(),
+            "effects": [attack_damage("4d6", "force")],
+            "spell": {
+                "level": 3, "school": "evocation",
+                "casting_time": {"amount": 1, "unit": "action"},
+                "components": {"verbal": false, "somatic": false},
+                "ritual": false, "classes": ["wizard"],
+                "range_text": "60 feet", "duration_text": "Instantaneous"
+            }
+        }),
+    );
+    insert_creature(
+        &mut reg,
+        json!({
+            "id": "npc-caster", "name": "NPC Caster", "kind": "monster", "side": "enemy",
+            "hp": 40, "ac": 12,
+            "abilities": {"str": 10, "dex": 12, "con": 10, "int": 16, "wis": 10, "cha": 10},
+            "spellcasting": {"ability": "int", "dc": 14, "attack": 6},
+            "resources": {
+                "spell-slot-3": {"max": 2, "recharge": "long"},
+                "spell-slot-4": {"max": 1, "recharge": "long"},
+                "spell-slot-5": {"max": 1, "recharge": "long"}
+            },
+            "actions": [
+                {"ref": "blast-3"},
+                {"ref": "blast-5"},
+                {"ref": "silent-bolt"}
+            ]
+        }),
+    );
+    insert_creature(
+        &mut reg,
+        json!({
+            "id": "npc-counterer", "name": "NPC Counterer", "kind": "monster", "side": "party",
+            "hp": 40, "ac": 12,
+            "abilities": {"str": 10, "dex": 12, "con": 12, "int": 18, "wis": 10, "cha": 10},
+            "spellcasting": {"ability": "int", "dc": 15, "attack": 7},
+            "resources": {
+                "spell-slot-3": {"max": 2, "recharge": "long"},
+                "spell-slot-4": {"max": 1, "recharge": "long"}
+            },
+            "actions": [
+                {"ref": "counterspell"},
+                {"ref": "blast-3"}
+            ]
+        }),
+    );
+    let cs_enc: Encounter = from_value(json!({
+        "id": "cs-fight",
+        "name": "Counterspell Fight",
+        "scene": "arena",
+        "party_zone": "alpha",
+        "members": [{"creature": "npc-caster", "zone": "beta"}]
+    }));
+    reg.encounters.insert(cs_enc.id.clone(), cs_enc, source());
+    reg
+}
+
+fn counterspell_state(ruleset: &str, party: &[&str], _foes: &[(&str, &str)]) -> EncounterState {
+    let reg = counterspell_registry(ruleset);
+    let mut state = EncounterState::from_encounter(
+        reg,
+        &NewEncounter {
+            encounter: "cs-fight".to_string(),
+            party_zone: Some("alpha".to_string()),
+            party: party.iter().map(|id| (*id).to_string()).collect(),
+            adds: Vec::new(),
+            in_lair: false,
+        },
+    )
+    .expect("counterspell state");
+    let overrides: Vec<(usize, i32)> = (0..state.combatants.len())
+        .map(|i| (i, 20 - i as i32))
+        .collect();
+    engine::init(
+        &mut state,
+        &overrides,
+        &mut ScriptedRng::new(&[]),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    state
+}
+
+#[test]
+fn counterspell_2014_auto_check_upcast_and_componentless() {
+    // S-1: 2014 3rd-level spell countered automatically by 3rd-level slot; both slots spent, 0 damage.
+    let mut state = counterspell_state("2014", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut state,
+        "NPC Caster",
+        "blast-3",
+        &cast_options("NPC Counterer", None, None, false),
+        &mut ScriptedRng::new(&[]),
+        &mut logs,
+    )
+    .unwrap();
+    let counterer = state.find_index("NPC Counterer").unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("COUNTERSPELL: NPC Counterer counters Blast 3")),
+        "{logs:?}"
+    );
+    assert_eq!(state.combatants[counterer].hp, 40, "no damage dealt");
+    assert_eq!(
+        resource(&state, "NPC Caster", "spell-slot-3"),
+        1,
+        "2014 caster still spends slot"
+    );
+    assert_eq!(
+        resource(&state, "NPC Counterer", "spell-slot-3"),
+        1,
+        "counterer spends slot"
+    );
+
+    // S-2 & S-3: 2014 5th-level spell triggers INT check DC 15 (10 + 5).
+    // Counterer INT mod +4: roll 11 -> 15 success; roll 10 -> 14 failure.
+    let mut state = counterspell_state("2014", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let counterer = state.find_index("NPC Counterer").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut state,
+        "NPC Caster",
+        "blast-5",
+        &cast_options("NPC Counterer", None, None, false),
+        &mut ScriptedRng::new(&[11]),
+        &mut logs,
+    )
+    .unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l
+                .contains("COUNTERSPELL CHECK: NPC Counterer d20 11 + 4 = 15 vs DC 15 success")),
+        "{logs:?}"
+    );
+    assert_eq!(state.combatants[counterer].hp, 40);
+
+    let mut state = counterspell_state("2014", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let counterer = state.find_index("NPC Counterer").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut state,
+        "NPC Caster",
+        "blast-5",
+        &cast_options("NPC Counterer", None, None, false),
+        &mut ScriptedRng::new(&[10, 18, 3, 3, 3, 3, 3, 3, 3, 3]),
+        &mut logs,
+    )
+    .unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l
+                .contains("COUNTERSPELL CHECK: NPC Counterer d20 10 + 4 = 14 vs DC 15 failure")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("COUNTERSPELL FAILED: Blast 5 resolves")),
+        "{logs:?}"
+    );
+    assert!(
+        state.combatants[counterer].hp < 40,
+        "failed counterspell lets spell hit"
+    );
+
+    // S-5: 2014 counters component-less spell.
+    let mut state = counterspell_state("2014", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut state,
+        "NPC Caster",
+        "silent-bolt",
+        &cast_options("NPC Counterer", None, None, false),
+        &mut ScriptedRng::new(&[]),
+        &mut logs,
+    )
+    .unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("COUNTERSPELL: NPC Counterer counters Silent Bolt")),
+        "{logs:?}"
+    );
+}
+
+#[test]
+fn counterspell_2024_save_refund_turn_marker_and_componentless() {
+    // S-6: 2024 caster CON save fails (roll 5 + 0 = 5 vs DC 15) -> spell canceled, slot refunded, turn marker cleared!
+    let mut state = counterspell_state("2024", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let caster = state.find_index("NPC Caster").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut state,
+        "NPC Caster",
+        "blast-3",
+        &cast_options("NPC Counterer", None, None, false),
+        &mut ScriptedRng::new(&[5]),
+        &mut logs,
+    )
+    .unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("COUNTERSPELL SAVE: NPC Caster CON 5 + 0 = 5 vs DC 15 failure")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("SLOT REFUNDED: spell-slot-3")),
+        "{logs:?}"
+    );
+    assert_eq!(
+        resource(&state, "NPC Caster", "spell-slot-3"),
+        2,
+        "2024 caster keeps slot"
+    );
+    assert_eq!(
+        resource(&state, "NPC Counterer", "spell-slot-3"),
+        1,
+        "counterer spends slot"
+    );
+    assert!(
+        !state.combatants[caster]
+            .once_used
+            .contains_key("spell_slot_turn"),
+        "turn marker cleared (DEC-F)"
+    );
+
+    // S-7: 2024 caster CON save succeeds (roll 15 vs DC 15) -> spell resolves, no refund.
+    let mut state = counterspell_state("2024", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let counterer = state.find_index("NPC Counterer").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut state,
+        "NPC Caster",
+        "blast-3",
+        &cast_options("NPC Counterer", None, None, false),
+        &mut ScriptedRng::new(&[15, 18, 3, 3, 3, 3, 3, 3]),
+        &mut logs,
+    )
+    .unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("COUNTERSPELL SAVE: NPC Caster CON 15 + 0 = 15 vs DC 15 success")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("COUNTERSPELL FAILED: Blast 3 resolves")),
+        "{logs:?}"
+    );
+    assert!(
+        !logs.iter().any(|l| l.contains("SLOT REFUNDED")),
+        "{logs:?}"
+    );
+    assert!(state.combatants[counterer].hp < 40);
+
+    // S-8: 2024 ignores component-less spell.
+    let mut state = counterspell_state("2024", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut state,
+        "NPC Caster",
+        "silent-bolt",
+        &cast_options("NPC Counterer", None, None, false),
+        &mut ScriptedRng::new(&[18, 3, 3, 3, 3]),
+        &mut logs,
+    )
+    .unwrap();
+    assert!(!logs.iter().any(|l| l.contains("COUNTERSPELL")), "{logs:?}");
+    assert_eq!(
+        resource(&state, "NPC Counterer", "spell-slot-3"),
+        2,
+        "no slot spent"
+    );
+}
+
+#[test]
+fn counterspell_refusals_and_ready_2024_refund() {
+    // S-17: no reaction / out of range / no slot -> not triggered.
+    let mut state = counterspell_state("2014", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let counterer = state.find_index("NPC Counterer").unwrap();
+    state.combatants[counterer]
+        .resources
+        .get_mut("spell-slot-3")
+        .unwrap()
+        .current = 0;
+    state.combatants[counterer]
+        .resources
+        .get_mut("spell-slot-4")
+        .unwrap()
+        .current = 0;
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut state,
+        "NPC Caster",
+        "blast-3",
+        &cast_options("NPC Counterer", None, None, false),
+        &mut ScriptedRng::new(&[18, 3, 3, 3, 3, 3, 3]),
+        &mut logs,
+    )
+    .unwrap();
+    assert!(
+        !logs.iter().any(|l| l.contains("COUNTERSPELL")),
+        "no >=3 slot: {logs:?}"
+    );
+
+    // S-15: Ready prepaid 2024 spell countered -> slot refunded (DEC-C = A).
+    let mut state = counterspell_state("2024", &["npc-counterer"], &[("npc-caster", "beta")]);
+    let options = ReadyOptions {
+        trigger: ReadyTrigger::Manual,
+        description: "blast when they move".to_string(),
+        response: ReadyResponse::Ability {
+            ability: "blast-3".to_string(),
+            target: Some("NPC Counterer".to_string()),
+        },
+    };
+    engine::ready(&mut state, "NPC Caster", &options, &mut Vec::new()).unwrap();
+    assert_eq!(
+        resource(&state, "NPC Caster", "spell-slot-3"),
+        1,
+        "prepaid at ready"
+    );
+    let mut logs = Vec::new();
+    engine::trigger_ready(
+        &mut state,
+        "NPC Caster",
+        None,
+        &mut ScriptedRng::new(&[4]),
+        &mut logs,
+    )
+    .unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("COUNTERSPELL: NPC Counterer counters Blast 3")),
+        "{logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.contains("SLOT REFUNDED: spell-slot-3")),
+        "{logs:?}"
+    );
+    assert_eq!(
+        resource(&state, "NPC Caster", "spell-slot-3"),
+        2,
+        "2024 ready countered refunds slot"
+    );
+}
+
+#[test]
+fn counterspell_content_check_rejects_all_invalid_configs() {
+    // Verify the 7 content check rules from docs/SPELLCASTING.md §9.3.
+    let cases: Vec<(&str, &str, Value)> = vec![
+        (
+            "outside_on_spell_cast",
+            "2024",
+            json!({
+                "id": "bad-1", "name": "Bad 1", "activation": "reaction",
+                "triggers": [{"on": "on_hit_taken", "reaction": true, "effects": [{"interrupt_spell": {"cancel": {"refund_slot": false}}}]}],
+                "spell": {"level": 3, "school": "abjuration", "casting_time": {"amount": 1, "unit": "reaction"}, "components": {"somatic": true}}
+            }),
+        ),
+        (
+            "low_level",
+            "2024",
+            json!({
+                "id": "bad-2", "name": "Bad 2", "activation": "reaction",
+                "triggers": [{"on": "on_spell_cast", "reaction": true, "effects": [{"interrupt_spell": {"cancel": {"refund_slot": false}}}]}],
+                "spell": {"level": 2, "school": "abjuration", "casting_time": {"amount": 1, "unit": "reaction"}, "components": {"somatic": true}}
+            }),
+        ),
+        (
+            "both_check_and_save",
+            "2024",
+            json!({
+                "id": "bad-3", "name": "Bad 3", "activation": "reaction",
+                "triggers": [{"on": "on_spell_cast", "reaction": true, "effects": [{"interrupt_spell": {
+                    "check": {"ability": "spellcasting", "dc_base": 10},
+                    "save": {"ability": "con", "dc": "{spell_dc}"},
+                    "cancel": {"refund_slot": false}
+                }}]}],
+                "spell": {"level": 3, "school": "abjuration", "casting_time": {"amount": 1, "unit": "reaction"}, "components": {"somatic": true}}
+            }),
+        ),
+        (
+            "bad_check_ability",
+            "2014",
+            json!({
+                "id": "bad-4", "name": "Bad 4", "activation": "reaction",
+                "triggers": [{"on": "on_spell_cast", "reaction": true, "effects": [{"interrupt_spell": {
+                    "check": {"ability": "luck", "plus_source_level": true},
+                    "cancel": {"refund_slot": false}
+                }}]}],
+                "spell": {"level": 3, "school": "abjuration", "casting_time": {"amount": 1, "unit": "reaction"}, "components": {"somatic": true}}
+            }),
+        ),
+        (
+            "bad_save_dc",
+            "2024",
+            json!({
+                "id": "bad-5", "name": "Bad 5", "activation": "reaction",
+                "triggers": [{"on": "on_spell_cast", "reaction": true, "effects": [{"interrupt_spell": {
+                    "save": {"ability": "con", "dc": "{unknown_var}"},
+                    "cancel": {"refund_slot": false}
+                }}]}],
+                "spell": {"level": 3, "school": "abjuration", "casting_time": {"amount": 1, "unit": "reaction"}, "components": {"somatic": true}}
+            }),
+        ),
+        (
+            "half_refund",
+            "2024",
+            json!({
+                "id": "bad-6", "name": "Bad 6", "activation": "reaction",
+                "triggers": [{"on": "on_spell_cast", "reaction": true, "effects": [{"interrupt_spell": {
+                    "cancel": {"refund_slot": true, "clear_turn_marker": false}
+                }}]}],
+                "spell": {"level": 3, "school": "abjuration", "casting_time": {"amount": 1, "unit": "reaction"}, "components": {"somatic": true}}
+            }),
+        ),
+        (
+            "component_pred_in_2014",
+            "2014",
+            json!({
+                "id": "bad-7", "name": "Bad 7", "activation": "reaction",
+                "triggers": [{"on": "on_spell_cast", "reaction": true, "when": {"source_has_any_component": true}, "effects": [{"interrupt_spell": {
+                    "cancel": {"refund_slot": false}
+                }}]}],
+                "spell": {"level": 3, "school": "abjuration", "casting_time": {"amount": 1, "unit": "reaction"}, "components": {"somatic": true}}
+            }),
+        ),
+    ];
+
+    for (label, ruleset, ability_json) in cases {
+        let mut reg = ContentRegistry {
+            ruleset: ruleset.to_string(),
+            ..ContentRegistry::default()
+        };
+        insert_ability(&mut reg, ability_json);
+        let report = combat_sim::content::check(&reg);
+        assert!(
+            report.error_count() > 0,
+            "case `{label}` must produce a content check error; got {:?}",
+            report.issues
+        );
+    }
+}
+
+#[test]
+fn batch1_two_edition_spell_settlement_differences() {
+    fn real_caster_state(ruleset: &str, spell_id: &str, caster_level: u8) -> EncounterState {
+        let manifest = if ruleset == "2014" {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/rulesets/real-2014.yaml"
+            )
+        } else {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/rulesets/real-2024.yaml"
+            )
+        };
+        let mut reg = combat_sim::content::ContentSources {
+            campaign: Some(manifest.into()),
+            ..Default::default()
+        }
+        .load()
+        .expect("load real ruleset");
+        let scene: combat_sim::content::schema::Scene = from_value(json!({
+            "id": "b1-arena",
+            "name": "Batch 1 Arena",
+            "zones": [
+                {"id": "alpha", "name": "Alpha"},
+            ]
+        }));
+        reg.scenes.insert(scene.id.clone(), scene, source());
+        insert_creature(
+            &mut reg,
+            json!({
+                "id": "b1-caster", "name": "Caster", "kind": "pc", "side": "party",
+                "level": caster_level, "hp": 40, "ac": 14,
+                "abilities": {"str": 10, "dex": 12, "con": 14, "int": 12, "wis": 16, "cha": 16},
+                "spellcasting": {"ability": "wis", "attack": 5, "dc": 13},
+                "resources": {
+                    "spell-slot-1": {"max": 4, "recharge": "long"},
+                    "spell-slot-2": {"max": 3, "recharge": "long"},
+                    "spell-slot-3": {"max": 2, "recharge": "long"}
+                },
+                "actions": [{"ref": spell_id}]
+            }),
+        );
+        insert_creature(
+            &mut reg,
+            json!({
+                "id": "b1-ally", "name": "Ally", "kind": "pc", "side": "party",
+                "hp": 40, "ac": 14,
+                "abilities": {"str": 10, "dex": 12, "con": 14, "int": 10, "wis": 10, "cha": 10}
+            }),
+        );
+        insert_creature(
+            &mut reg,
+            json!({
+                "id": "b1-foe", "name": "Foe", "kind": "monster", "side": "enemy",
+                "hp": 50, "ac": 12,
+                "abilities": {"str": 10, "dex": 10, "con": 10, "int": 10, "wis": 10, "cha": 10}
+            }),
+        );
+        let enc: Encounter = from_value(json!({
+            "id": "b1-fight",
+            "name": "Batch 1 Fight",
+            "scene": "b1-arena",
+            "party_zone": "alpha",
+            "members": [{"creature": "b1-foe", "zone": "alpha"}]
+        }));
+        reg.encounters.insert(enc.id.clone(), enc, source());
+
+        let mut state = EncounterState::from_encounter(
+            reg,
+            &NewEncounter {
+                encounter: "b1-fight".to_string(),
+                party_zone: Some("alpha".to_string()),
+                party: vec!["b1-caster".to_string(), "b1-ally".to_string()],
+                adds: Vec::new(),
+                in_lair: false,
+            },
+        )
+        .expect("batch1 state");
+        let ally = state.find_index("Ally").unwrap();
+        state.combatants[ally].hp = 10;
+        let overrides: Vec<(usize, i32)> = (0..state.combatants.len())
+            .map(|i| (i, 20 - i as i32))
+            .collect();
+        engine::init(
+            &mut state,
+            &overrides,
+            &mut ScriptedRng::new(&[]),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        state
+    }
+
+    // Same real-rule caster on a legacy grid scene (no spatial overlay), so a
+    // point-centred area can leave the caster outside its radius.
+    fn real_caster_grid_state(ruleset: &str, spell_id: &str, caster_level: u8) -> EncounterState {
+        let mut state = real_caster_state(ruleset, spell_id, caster_level);
+        let scene: Scene = from_value(json!({
+            "id": "b1-grid",
+            "name": "Batch 1 Grid",
+            "mode": "grid",
+            "light": "bright",
+            "grid": {"cell": 5, "legend": {".": {}}, "rows": ["........", "........", "........"]}
+        }));
+        state.scene = Some(std::sync::Arc::new(scene));
+        let caster = state.find_index("Caster").unwrap();
+        let ally = state.find_index("Ally").unwrap();
+        let foe = state.find_index("Foe").unwrap();
+        state.combatants[caster].set_cell(1, 1, "floor");
+        state.combatants[ally].set_cell(1, 2, "floor");
+        state.combatants[foe].set_cell(6, 1, "floor");
+        state.rebuild_caches();
+        state
+    }
+
+    // 1. Healing Word: 2014 heals 1d4+3 (roll 4 -> +7) vs 2024 heals 2d4+3 (rolls 4,4 -> +11).
+    let mut s14 = real_caster_state("2014", "healing-word", 3);
+    let ally14 = s14.find_index("Ally").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut s14,
+        "Caster",
+        "healing-word",
+        &UseOptions {
+            targets: vec!["Ally".to_string()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[4]),
+        &mut logs,
+    )
+    .unwrap();
+    assert_eq!(s14.combatants[ally14].hp, 17);
+
+    let mut s24 = real_caster_state("2024", "healing-word", 3);
+    let ally24 = s24.find_index("Ally").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut s24,
+        "Caster",
+        "healing-word",
+        &UseOptions {
+            targets: vec!["Ally".to_string()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[4, 4]),
+        &mut logs,
+    )
+    .unwrap();
+    assert_eq!(s24.combatants[ally24].hp, 21);
+
+    // 2. Inflict Wounds: 2014 melee attack 3d10 vs 2024 CON save 2d10 half.
+    let mut s14 = real_caster_state("2014", "inflict-wounds", 3);
+    let foe14 = s14.find_index("Foe").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut s14,
+        "Caster",
+        "inflict-wounds",
+        &UseOptions {
+            targets: vec!["Foe".to_string()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[15, 5, 5, 5]), // hit 20 >= 12 AC, 3d10=15
+        &mut logs,
+    )
+    .unwrap();
+    assert_eq!(s14.combatants[foe14].hp, 35);
+
+    let mut s24 = real_caster_state("2024", "inflict-wounds", 3);
+    let foe24 = s24.find_index("Foe").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut s24,
+        "Caster",
+        "inflict-wounds",
+        &UseOptions {
+            targets: vec!["Foe".to_string()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[18, 6, 4]), // CON save 18 >= 13 PASS -> half of 10 = 5
+        &mut logs,
+    )
+    .unwrap();
+    assert_eq!(s24.combatants[foe24].hp, 45);
+
+    // 3. Vicious Mockery: 2014 1d4 vs 2024 1d6 + applies vicious-mockery-dis.
+    let mut s14 = real_caster_state("2014", "vicious-mockery", 1);
+    let foe14 = s14.find_index("Foe").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut s14,
+        "Caster",
+        "vicious-mockery",
+        &UseOptions {
+            targets: vec!["Foe".to_string()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[5, 4]), // fail WIS save, 1d4=4
+        &mut logs,
+    )
+    .unwrap();
+    assert_eq!(s14.combatants[foe14].hp, 46);
+    assert!(s14.combatants[foe14].has_condition(&s14.content, "vicious-mockery-dis"));
+
+    let mut s24 = real_caster_state("2024", "vicious-mockery", 1);
+    let foe24 = s24.find_index("Foe").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut s24,
+        "Caster",
+        "vicious-mockery",
+        &UseOptions {
+            targets: vec!["Foe".to_string()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[5, 6]), // fail WIS save, 1d6=6
+        &mut logs,
+    )
+    .unwrap();
+    assert_eq!(s24.combatants[foe24].hp, 44);
+    assert!(s24.combatants[foe24].has_condition(&s24.content, "vicious-mockery-dis"));
+
+    // 4. Shatter upcast at slot 3 -> 4d8 thunder. Shatter is a point-centred
+    // area (SRD: "from a point of your choice within range"), so the foe is
+    // the centre and the caster is outside its 10-ft radius.
+    let mut s24 = real_caster_grid_state("2024", "shatter", 5);
+    let caster24 = s24.find_index("Caster").unwrap();
+    let foe24 = s24.find_index("Foe").unwrap();
+    assert_eq!(s24.combatants[caster24].hp, 40);
+    assert_eq!(s24.combatants[foe24].hp, 50);
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut s24,
+        "Caster",
+        "shatter",
+        &UseOptions {
+            slot_level: Some(3),
+            targets: vec!["Foe".to_string()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[4, 4, 4, 4, 4]), // CON save fails, 4d8=16
+        &mut logs,
+    )
+    .unwrap();
+    assert_eq!(s24.combatants[caster24].hp, 40, "{logs:?}");
+    assert_eq!(s24.combatants[foe24].hp, 34, "{logs:?}");
+    assert!(logs.iter().any(|l| l.contains("4d8")), "{logs:?}");
+    assert_eq!(
+        s24.combatants[caster24].resources["spell-slot-3"].current,
+        1
+    );
+
+    // 5. Hold Person: applies paralyzed + starts concentration.
+    let mut s14 = real_caster_state("2014", "hold-person", 3);
+    let foe14 = s14.find_index("Foe").unwrap();
+    let caster14 = s14.find_index("Caster").unwrap();
+    let mut logs = Vec::new();
+    engine::use_ability(
+        &mut s14,
+        "Caster",
+        "hold-person",
+        &UseOptions {
+            targets: vec!["Foe".to_string()],
+            ..Default::default()
+        },
+        &mut ScriptedRng::new(&[5]), // fail WIS save
+        &mut logs,
+    )
+    .unwrap();
+    assert!(s14.combatants[foe14].has_condition(&s14.content, "paralyzed"));
+    assert!(s14.combatants[caster14].has_condition(&s14.content, "concentrating"));
 }

@@ -52,3 +52,202 @@ abilities:
     tags: [dm]
     activation: free
     manual: "2014 Inspiration: spend to gain advantage on one attack roll, saving throw or ability check (decide before rolling). Use --adv manually."
+  - id: rage
+    name: Rage
+    tags: [barbarian]
+    activation: bonus
+    cost: {resource: rage, amount: 1}
+    target: {type: self}
+    effects: [{apply_condition: {condition: raging, to: self, duration: {minutes: 1}}}]
+    ai: {role: buff}
+    source: "SRD 5.1 Barbarian L1: bonus action, 1 minute; advantage on STR checks/saves, +2 melee STR damage (+3 L9, +4 L16), resistance to B/P/S damage"
+  - id: reckless-attack
+    name: Reckless Attack
+    tags: [barbarian]
+    activation: free
+    target: {type: self}
+    effects: [{apply_condition: {condition: reckless-attack, to: self, duration: {until: start_of_source_next_turn}}}]
+    ai: {role: buff}
+    source: "SRD 5.1 Barbarian L2: gain advantage on melee STR attack rolls this turn, but attack rolls against you have advantage until your next turn"
+  - id: action-surge
+    name: Action Surge
+    tags: [fighter]
+    activation: free
+    cost: {resource: action-surge, amount: 1}
+    target: {type: self}
+    effects: [{grant_action: {resource: action, count: 1}}]
+    ai: {role: buff}
+    source: "SRD 5.1 Fighter L2: on your turn, take one additional action on top of your regular action and a possible bonus action"
+  - id: divine-smite
+    name: Divine Smite
+    tags: [paladin]
+    activation: free
+    cost: {resource: spell-slot-1, amount: 1}
+    slot_level: 1
+    slot_scale: {per_level_dice: 1d8, max_slot_level: 4}
+    target: {type: creature, side: enemy}
+    effects:
+      - damage: {dice: "2d8", type: radiant}
+      - if:
+          when: {target_creature_type: [undead, fiend]}
+          then: [{damage: {dice: "1d8", type: radiant}}]
+    ai: {role: damage}
+    source: "SRD 5.1 Paladin L2: on melee weapon hit, spend a spell slot for 2d8 radiant (+1d8 per slot above 1st, max 5d8; +1d8 vs undead/fiend)"
+  - id: lay-on-hands
+    name: Lay on Hands
+    tags: [paladin, heal]
+    activation: action
+    cost: {resource: lay-on-hands, amount: 5, variable: true, min_amount: 1}
+    range: 5
+    target: {type: creature, side: ally}
+    effects:
+      - choice:
+          - [{heal: {dice: "{amount}"}}]
+          - [{remove_condition: {condition: poisoned, from: target}}]
+    ai: {role: heal}
+    source: "SRD 5.1 Paladin L1: action, touch a creature to restore HP from your healing pool (5 x Paladin level) or spend 5 HP to cure one disease/poison"
+  - id: aura-of-protection
+    name: Aura of Protection
+    tags: [paladin, aura]
+    activation: passive
+    aura:
+      radius_ft: 10
+      include_self: true
+      side: ally
+      active_while_conscious: true
+      modifiers:
+        - {applies: save, effect: bonus, value: "{cha}", min_value: 1}
+    source: "SRD 5.1 Paladin L6: you and friendly creatures within 10 ft add your CHA modifier (minimum +1) to saving throws while you are conscious"
+  - id: aura-of-courage
+    name: Aura of Courage
+    tags: [paladin, aura]
+    activation: passive
+    aura:
+      radius_ft: 10
+      include_self: true
+      side: ally
+      active_while_conscious: true
+      condition_immunities: [frightened]
+    source: "SRD 5.1 Paladin L10: you and friendly creatures within 10 ft cannot be frightened while you are conscious"
+  - id: flurry-of-blows
+    name: Flurry of Blows
+    tags: [monk]
+    activation: bonus
+    cost: {resource: ki, amount: 1}
+    target: {type: self}
+    effects: [{grant_action: {resource: unarmed_strike, count: 2, require_attack_action: true}}]
+    ai: {role: damage}
+    source: "SRD 5.1 Monk L2: spend 1 ki point immediately after taking the Attack action to make two unarmed strikes as a bonus action"
+  - id: deflect-missiles
+    name: Deflect Missiles
+    tags: [monk]
+    activation: reaction
+    target: {type: self}
+    triggers:
+      - on: on_damage_taken
+        reaction: true
+        effects: [{reduce_damage: {dice: "1d10+{dex}+{level}", ranged_only: true, attack_only: true}}]
+    source: "SRD 5.1 Monk L3: reaction when hit by a ranged weapon attack to reduce the damage by 1d10 + DEX modifier + monk level"
+  - id: stunning-strike
+    name: Stunning Strike
+    tags: [monk]
+    activation: free
+    cost: {resource: ki, amount: 1}
+    range: 5
+    target: {type: creature, side: enemy}
+    effects:
+      - save:
+          ability: con
+          dc: "8+{wis}+{prof}"
+          on_fail:
+            - apply_condition: {condition: stunned, to: target, duration: {until: end_of_source_next_turn}}
+    ai: {role: control}
+    source: "SRD 5.1 Monk L5: spend 1 ki on melee weapon hit; target makes CON save or is stunned until end of your next turn"
+  - id: patient-defense
+    name: Patient Defense
+    tags: [monk]
+    activation: bonus
+    cost: {resource: ki, amount: 1}
+    target: {type: self}
+    effects: [{basic_action: dodge}]
+    ai: {role: defense}
+    source: "SRD 5.1 Monk L2: spend 1 ki point to take the Dodge action as a bonus action"
+  - id: step-of-the-wind
+    name: Step of the Wind
+    tags: [monk]
+    activation: bonus
+    cost: {resource: ki, amount: 1}
+    target: {type: self}
+    effects:
+      - choice: [[{basic_action: disengage}], [{basic_action: dash}]]
+    ai: {role: defense}
+    source: "SRD 5.1 Monk L2: spend 1 ki point to take Disengage or Dash as a bonus action, and your jump distance is doubled for the turn"
+  - id: uncanny-dodge
+    name: Uncanny Dodge
+    tags: [rogue]
+    activation: reaction
+    target: {type: self}
+    triggers:
+      - on: on_damage_taken
+        reaction: true
+        when: {can_see_attacker: true}
+        effects: [{reduce_damage: {half: true, attack_only: true}}]
+    source: "SRD 5.1 Rogue L5: reaction when an attacker you can see hits you with an attack to halve the attack's damage"
+  - id: metamagic-quickened-spell
+    name: "Metamagic: Quickened Spell"
+    tags: [sorcerer, metamagic]
+    activation: passive
+    cost: {resource: sorcery-points, amount: 2}
+    metamagic: quickened
+    source: "SRD 5.1 Sorcerer L3: spend 2 sorcery points to change a spell with casting time of 1 action to 1 bonus action"
+  - id: metamagic-subtle-spell
+    name: "Metamagic: Subtle Spell"
+    tags: [sorcerer, metamagic]
+    activation: passive
+    cost: {resource: sorcery-points, amount: 1}
+    metamagic: subtle
+    source: "SRD 5.1 Sorcerer L3: spend 1 sorcery point to cast a spell without any somatic or verbal components"
+  - id: metamagic-empowered-spell
+    name: "Metamagic: Empowered Spell"
+    tags: [sorcerer, metamagic]
+    activation: passive
+    cost: {resource: sorcery-points, amount: 1}
+    metamagic: empowered
+    source: "SRD 5.1 Sorcerer L3: spend 1 sorcery point to reroll up to CHA modifier (minimum 1) damage dice"
+  - id: bardic-inspiration
+    name: Bardic Inspiration
+    tags: [bard]
+    activation: bonus
+    cost: {resource: bardic-inspiration, amount: 1}
+    range: 60
+    target: {type: creature, side: ally}
+    effects:
+      - grant_bonus_die:
+          id: bardic-inspiration
+          die: 1d6
+          die_by_level: {1: 1d6, 5: 1d8, 10: 1d10, 15: 1d12}
+          to: target
+          duration_minutes: 10
+    ai: {role: buff}
+    source: "SRD 5.1 Bard L1: bonus action, one creature within 60 ft gains a Bardic Inspiration die usable within 10 minutes"
+  # Extra Attack is a passive feat: the engine takes the maximum `extra_attacks`
+  # across the creature's passive features, so Extra Attack from two classes
+  # (multiclassing) does not stack. 2014 names: Extra Attack / (2) / (3).
+  - id: extra-attack
+    name: Extra Attack
+    tags: [class]
+    activation: passive
+    extra_attacks: 1
+    source: "SRD 5.1 Fighter L5, Barbarian L5, Monk L5, Paladin L5, Ranger L5: Beginning at 5th level, you can attack twice, instead of once, whenever you take the Attack action on your turn. The number of attacks increases to three when you reach 11th level in this class and to four when you reach 20th level in this class."
+  - id: two-extra-attacks
+    name: Extra Attack (2)
+    tags: [class]
+    activation: passive
+    extra_attacks: 2
+    source: "SRD 5.1 Fighter L11: your number of attacks increases to three when you reach 11th level in this class"
+  - id: three-extra-attacks
+    name: Extra Attack (3)
+    tags: [class]
+    activation: passive
+    extra_attacks: 3
+    source: "SRD 5.1 Fighter L20: your number of attacks increases to four when you reach 20th level in this class"

@@ -725,9 +725,12 @@ fn cantrips_need_no_cost_or_slot_level() {
 
 #[test]
 fn upcast_table_keys_must_be_valid_slot_levels() {
-    let yaml = SPELL_ABILITY_YAML.replace(
-        "      range_text: Touch\n",
-        "      range_text: Touch\n      upcast:\n        text: Stronger.\n        dice_by_level: {1: 2d6, 0: 1d6, 10: 3d6}\n",
+    let yaml = format!(
+        "{}    effects:\n      - heal:\n          dice: \"1d8\"\n",
+        SPELL_ABILITY_YAML.replace(
+            "      range_text: Touch\n",
+            "      range_text: Touch\n      upcast:\n        text: Stronger.\n        dice_by_level: {1: 2d6, 0: 1d6, 10: 3d6}\n",
+        )
     );
     let library = SpellLibrary::new(&yaml);
     let text = library.messages();
@@ -966,4 +969,376 @@ spell: {level: 2}",
     assert!(!text.contains("school"), "{text}");
     assert!(!text.contains("upcast"), "{text}");
     assert!(!text.contains("classes"), "{text}");
+}
+
+// ---------------------------------------------------------------------------
+// Phase J0.4: Wave B12-B15 schema static validation negative unit tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn j0_4_invalid_weapon_enchant_fly_speed_and_max_source_distance_error() {
+    let yaml = "conditions:
+  - id: bad-enchant
+    weapon_enchant:
+      weapons: [club]
+      damage_die: not-a-die
+      dice_by_character_level: {0: 1d10, 5: bad-dice}
+  - id: bad-fly
+    fly_speed_ft: 0
+  - id: bad-dist
+    max_source_distance_ft: 0
+";
+    let library = SpellLibrary::new(yaml);
+    let text = library.messages();
+    assert!(text.contains("ERROR"), "{text}");
+    assert!(text.contains("`weapon_enchant.damage_die`"), "{text}");
+    assert!(
+        text.contains("`weapon_enchant.dice_by_character_level` key 0"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`weapon_enchant.dice_by_character_level[5]`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`fly_speed_ft` must be greater than 0"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`max_source_distance_ft` must be positive"),
+        "{text}"
+    );
+}
+
+#[test]
+fn j0_4_invalid_no_concentration_at_slot_and_extra_radius_and_blocks_spells_error() {
+    // 1. no_concentration_at_slot without concentration: true, and <= base_level, and > 9.
+    let yaml_no_conc = format!("{SPELL_ABILITY_YAML}    no_concentration_at_slot: 3\n");
+    let text = SpellLibrary::new(&yaml_no_conc).messages();
+    assert!(
+        text.contains("`no_concentration_at_slot` requires `concentration: true`"),
+        "{text}"
+    );
+
+    let yaml_bad_slot =
+        format!("{SPELL_ABILITY_YAML}    concentration: true\n    no_concentration_at_slot: 1\n");
+    let text = SpellLibrary::new(&yaml_bad_slot).messages();
+    assert!(
+        text.contains("`no_concentration_at_slot` (1) must be greater than base spell level (1)"),
+        "{text}"
+    );
+
+    let yaml_over_9 =
+        format!("{SPELL_ABILITY_YAML}    concentration: true\n    no_concentration_at_slot: 10\n");
+    let text = SpellLibrary::new(&yaml_over_9).messages();
+    assert!(
+        text.contains("`no_concentration_at_slot` (10) must be greater than base spell level (1) and at most 9"),
+        "{text}"
+    );
+
+    // 2. extra_radius_ft_per_level == 0 and missing area/zone.
+    let yaml_extra_radius = SPELL_ABILITY_YAML.replace(
+        "      range_text: Touch\n",
+        "      range_text: Touch\n      upcast:\n        extra_radius_ft_per_level: 0\n",
+    );
+    let text = SpellLibrary::new(&yaml_extra_radius).messages();
+    assert!(
+        text.contains("extra_radius_ft_per_level must be positive (got 0)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("extra_radius_ft_per_level requires `area` or `zone`"),
+        "{text}"
+    );
+
+    // 3. zone.blocks_spells_up_to_level == 0 or > 9.
+    let yaml_zone_0 = "abilities:
+  - id: bad-globe-zero
+    activation: action
+    duration: {minutes: 1}
+    zone:
+      area: {shape: sphere, radius: 10}
+      blocks_spells_up_to_level: 0
+  - id: bad-globe-ten
+    activation: action
+    duration: {minutes: 1}
+    zone:
+      area: {shape: sphere, radius: 10}
+      blocks_spells_up_to_level: 10
+";
+    let text = SpellLibrary::new(yaml_zone_0).messages();
+    assert!(
+        text.contains("zone `blocks_spells_up_to_level` must be in 1..=9 (got 0)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("zone `blocks_spells_up_to_level` must be in 1..=9 (got 10)"),
+        "{text}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Phase J2.4: ConditionDef orthogonal capability sub-structs serde compat
+// ---------------------------------------------------------------------------
+
+#[test]
+fn j2_4_condition_def_flat_and_grouped_yaml_are_equivalent_and_round_trip() {
+    use combat_sim::content::schema::ConditionDef;
+
+    let flat_yaml = r#"
+id: synth-compat
+name: Synth Compat
+ignore_difficult_terrain: true
+speed_doubled: true
+fly_speed_ft: 60
+hover: true
+size_delta: 1
+negate_fall_damage: true
+climb_speed_equals_walk: true
+prevent_drop_to_zero: true
+on_remove_condition: synth-after
+share_damage_with_source: true
+max_source_distance_ft: 60
+unique_per_source: true
+blocks_verbal_spells: true
+untargetable: true
+cannot_target_others: true
+"#;
+    let grouped_yaml = r#"
+id: synth-compat
+name: Synth Compat
+movement:
+  ignore_difficult_terrain: true
+  speed_doubled: true
+  fly_speed_ft: 60
+  hover: true
+  size_delta: 1
+  negate_fall_damage: true
+  climb_speed_equals_walk: true
+defense:
+  prevent_drop_to_zero: true
+  on_remove_condition: synth-after
+  share_damage_with_source: true
+  max_source_distance_ft: 60
+  unique_per_source: true
+targeting:
+  blocks_verbal_spells: true
+  untargetable: true
+  cannot_target_others: true
+"#;
+
+    let flat: ConditionDef = serde_norway::from_str(flat_yaml).expect("parse legacy flat YAML");
+    let grouped: ConditionDef = serde_norway::from_str(grouped_yaml).expect("parse grouped YAML");
+    assert_eq!(flat, grouped);
+    assert!(flat.movement.ignore_difficult_terrain);
+    assert_eq!(flat.movement.fly_speed_ft, Some(60));
+    assert!(flat.defense.prevent_drop_to_zero);
+    assert_eq!(flat.defense.max_source_distance_ft, Some(60));
+    assert!(flat.targeting.untargetable);
+    assert!(flat.targeting.cannot_target_others);
+
+    // Round-trip through YAML and JSON preserves full semantic equality.
+    let serialized_yaml = serde_norway::to_string(&grouped).expect("serialize to YAML");
+    let roundtrip_yaml: ConditionDef =
+        serde_norway::from_str(&serialized_yaml).expect("reparse YAML");
+    assert_eq!(grouped, roundtrip_yaml);
+
+    let serialized_json = serde_json::to_string(&grouped).expect("serialize to JSON");
+    let roundtrip_json: ConditionDef =
+        serde_json::from_str(&serialized_json).expect("reparse JSON");
+    assert_eq!(grouped, roundtrip_json);
+}
+
+#[test]
+fn j2_4_condition_def_rejects_mixed_flat_and_grouped_and_unknown_fields() {
+    use combat_sim::content::schema::ConditionDef;
+
+    let mixed_movement = r#"
+id: bad-mix
+fly_speed_ft: 60
+movement:
+  hover: true
+"#;
+    let err = serde_norway::from_str::<ConditionDef>(mixed_movement)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("cannot mix grouped `movement`"),
+        "expected mix error, got: {err}"
+    );
+
+    let mixed_targeting = r#"
+id: bad-target-mix
+untargetable: true
+targeting:
+  blocks_verbal_spells: true
+"#;
+    let err = serde_norway::from_str::<ConditionDef>(mixed_targeting)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("cannot mix grouped `targeting`"),
+        "expected mix error, got: {err}"
+    );
+
+    let unknown_field = r#"
+id: bad-unknown
+not_a_real_condition_field: true
+"#;
+    let err = serde_norway::from_str::<ConditionDef>(unknown_field)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("unknown field `not_a_real_condition_field`"),
+        "expected deny_unknown_fields error, got: {err}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Phase L1.3: combat_actions.{hide,help,search,study,stabilize,potion} checks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn l1_3_invalid_standard_action_rules_fail_content_check() {
+    let yaml = r#"
+rules:
+  combat_actions:
+    hide:
+      mode: fixed_dc
+      dc: 0
+      condition: missing-hide-cond
+    help:
+      attack_condition: missing-help-atk
+      check_condition: missing-help-chk
+      attack_range_ft: 0
+    search:
+      skills: []
+    study:
+      enabled: true
+      skills: []
+    stabilize:
+      dc: 0
+      reach: 0
+    potion:
+      feed_reach: 0
+      tiers:
+        bad:
+          resource: ""
+          dice: "not-a-dice-expr"
+"#;
+    let library = SpellLibrary::new(yaml);
+    let text = library.messages();
+    for expected in [
+        "rules.combat_actions.hide.condition: unknown condition `missing-hide-cond`",
+        "rules.combat_actions.hide.dc must be positive when mode is `fixed_dc`",
+        "rules.combat_actions.help.attack_condition: unknown condition `missing-help-atk`",
+        "rules.combat_actions.help.check_condition: unknown condition `missing-help-chk`",
+        "rules.combat_actions.help.attack_range_ft must be positive",
+        "rules.combat_actions.search.skills must not be empty",
+        "rules.combat_actions.study.skills must not be empty when study is enabled",
+        "rules.combat_actions.stabilize.dc must be positive",
+        "rules.combat_actions.stabilize.reach must be positive",
+        "rules.combat_actions.potion.feed_reach must be positive",
+        "rules.combat_actions.potion.tiers.bad.resource must not be empty",
+        "rules.combat_actions.potion.tiers.bad.dice",
+    ] {
+        assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase L2.1: class feature primitives & inspiration rules static validation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn l2_1_invalid_class_feature_primitives_and_inspiration_fail_content_check() {
+    let yaml = r#"
+rules:
+  inspiration:
+    mode: post_roll_reroll
+    resource: "   "
+abilities:
+  - id: bad-grant-action
+    activation: bonus
+    effects:
+      - grant_action:
+          resource: action
+          count: 0
+  - id: bad-grant-level
+    activation: bonus
+    effects:
+      - grant_action:
+          resource: unarmed_strike
+          count: 2
+          count_at_level: {0: 2, 10: 0}
+  - id: bad-reduce-outside-trigger
+    activation: reaction
+    effects:
+      - reduce_damage:
+          half: true
+  - id: bad-reduce-both
+    activation: reaction
+    triggers:
+      - on: on_damage_taken
+        effects:
+          - reduce_damage:
+              half: true
+              dice: "1d10"
+  - id: bad-reduce-neither
+    activation: reaction
+    triggers:
+      - on: on_damage_taken
+        effects:
+          - reduce_damage: {}
+  - id: bad-bonus-die
+    activation: bonus
+    effects:
+      - grant_bonus_die:
+          id: ""
+          die: "5"
+          die_by_level: {0: "1d8", 5: "not-dice"}
+          duration_minutes: 0
+  - id: bad-aura
+    activation: action
+    aura:
+      radius_ft: 0
+      condition_immunities: []
+  - id: bad-slot-scale
+    activation: bonus
+    slot_scale:
+      per_level_dice: "5"
+      max_slot_level: 10
+  - id: bad-variable-cost
+    activation: action
+    cost:
+      resource: pool
+      amount: 1
+      variable: false
+      min_amount: 0
+"#;
+    let library = SpellLibrary::new(yaml);
+    let text = library.messages();
+    for expected in [
+        "rules.inspiration.resource must not be empty",
+        "`grant_action.count` must be at least 1",
+        "`grant_action.count_at_level` key 0 is invalid; keys must be >= 1",
+        "`grant_action.count_at_level[10]` must be at least 1",
+        "`reduce_damage` is only allowed inside an `on: on_damage_taken` trigger",
+        "`reduce_damage` cannot specify both `half: true` and `dice`",
+        "`reduce_damage` must specify either `half: true` or `dice`",
+        "`grant_bonus_die.id` must not be empty",
+        "`grant_bonus_die.die` `5` must contain at least one die",
+        "`grant_bonus_die.die_by_level` key 0 is invalid; keys must be >= 1",
+        "`grant_bonus_die.die_by_level[5]` `not-dice` is invalid",
+        "`grant_bonus_die.duration_minutes` must be at least 1",
+        "`aura` requires `activation: passive`",
+        "`aura.radius_ft` must be positive (got 0)",
+        "`aura` must declare at least one modifier or condition immunity",
+        "`slot_scale.per_level_dice` `5` must contain at least one die",
+        "`slot_scale.max_slot_level` must be in 1..=9 (got 10)",
+        "`cost.min_amount` requires `cost.variable: true`",
+        "`cost.min_amount` must be at least 1",
+    ] {
+        assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
+    }
 }

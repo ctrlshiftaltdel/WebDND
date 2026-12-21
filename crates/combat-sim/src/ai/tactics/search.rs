@@ -185,8 +185,8 @@ pub struct SearchDecision {
     pub failures: Vec<SearchFailure>,
 }
 
-/// Bounded search over P6 candidates. Default-off: only
-/// [`Ai::prepare_with_search`] or `AiStrategy::Search` enables it.
+/// Bounded search over P6 candidates (default via [`Ai::prepare`] and
+/// [`AiStrategy::Search`], with automatic fallback to `Utility` and `LegacyHeuristic`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchPlanner {
     pub(in crate::ai::tactics) config: SearchConfig,
@@ -342,6 +342,7 @@ impl SearchRun<'_> {
                     return self.fallback(SearchFallbackReason::TimeLimit);
                 }
                 let mut clone = state.clone();
+                clone.reaction_replay = None;
                 clone.log.clear();
                 let mut rng = dice::seeded_rng(search_seed(self.config.seed, sample, 0));
                 let mut sink = NullSink;
@@ -440,6 +441,7 @@ impl SearchRun<'_> {
         sample: u32,
     ) -> std::result::Result<Option<f64>, SearchFallbackReason> {
         let mut probe = post_root.clone();
+        probe.reaction_replay = None;
         probe.log.clear();
         let mut turn_rng = dice::seeded_rng(search_seed(self.config.seed, sample, 1));
         let mut sink = NullSink;
@@ -480,6 +482,7 @@ impl SearchRun<'_> {
                         return Err(SearchFallbackReason::TimeLimit);
                     }
                     let mut leaf = probe.clone();
+                    leaf.reaction_replay = None;
                     leaf.log.clear();
                     let stream = 2u32.saturating_add(response_index as u32);
                     let mut rng = dice::seeded_rng(search_seed(self.config.seed, sample, stream));
@@ -634,6 +637,7 @@ pub(in crate::ai::tactics) fn hash_state(state: &EncounterState) -> u64 {
         combatant.opening_used.hash(&mut hasher);
         combatant.dead.hash(&mut hasher);
         combatant.knocked_out.hash(&mut hasher);
+        combatant.legendary_after_turn_token.hash(&mut hasher);
         combatant.death_saves.successes.hash(&mut hasher);
         combatant.death_saves.failures.hash(&mut hasher);
         combatant.death_saves.stable.hash(&mut hasher);
@@ -718,7 +722,7 @@ pub(in crate::ai) fn take_search_turn(
     let profile = build_profile(state, actor, plan);
     let fleeing = profile.flee_below_pct.is_some_and(|threshold| {
         threshold > 0 && hp_percent(&state.combatants[actor]) <= threshold
-    });
+    }) || engine::is_morale_broken(state, actor);
     if fleeing {
         return Ok(false);
     }

@@ -90,14 +90,16 @@ pub(in crate::ai::tactics) fn validate_candidate(
                 if state.combatants[actor].action_used {
                     return Err("action already used".to_string());
                 }
+                let from = if let Some(waypoint) = &candidate.waypoint {
+                    if !movement_legal(state, actor, &waypoint.position) {
+                        return Err("multiattack approach path is no longer legal".to_string());
+                    }
+                    waypoint.position.clone()
+                } else {
+                    state.combatants[actor].position()
+                };
                 for action in &plan.multiattack {
-                    if !action_legal_at_state(
-                        state,
-                        action,
-                        actor,
-                        candidate.target_index,
-                        &state.combatants[actor].position(),
-                    ) {
+                    if !action_legal_at_state(state, action, actor, candidate.target_index, &from) {
                         return Err("multiattack entry is no longer legal".to_string());
                     }
                     if !affordable(state, actor, action) {
@@ -120,7 +122,12 @@ pub(in crate::ai::tactics) fn validate_candidate(
                     return Err("interaction approach is no longer legal".to_string());
                 }
             }
-            if interaction_legal(state, actor, object_id) {
+            let from = candidate
+                .waypoint
+                .as_ref()
+                .map(|w| w.position.clone())
+                .unwrap_or_else(|| state.combatants[actor].position());
+            if interaction_legal(state, &from, object_id) {
                 Ok(())
             } else {
                 Err("scene object is no longer reachable".to_string())
@@ -136,7 +143,7 @@ pub(in crate::ai::tactics) fn action_precondition(
     plan: &CombatantPlan,
     action: &PlannedAction,
 ) -> std::result::Result<(), String> {
-    match action.activation {
+    match effective_activation(state, actor, action) {
         Activation::Action if state.combatants[actor].action_used => {
             return Err("action already used".to_string())
         }
@@ -145,10 +152,17 @@ pub(in crate::ai::tactics) fn action_precondition(
         }
         _ => {}
     }
+    if action_blocked_by_silence(state, actor, action) {
+        return Err("silenced (cannot cast verbal spell)".to_string());
+    }
     if !affordable(state, actor, action) {
         return Err("resource not affordable".to_string());
     }
-    if action.cost.is_some() && action.role == AiRole::Damage && plan.best_at_will_damage > 0.0 {
+    if !is_sustaining(state, actor, action)
+        && action.cost.is_some()
+        && action.role == AiRole::Damage
+        && plan.best_at_will_damage > 0.0
+    {
         let threshold = plan
             .params
             .resource_threshold
@@ -169,8 +183,15 @@ pub(in crate::ai::tactics) fn target_still_legal(
     let Some(target) = target else {
         return true;
     };
-    if target == actor || action.target_type == TargetType::SelfTarget {
+    if target == actor || (action.target_type == TargetType::SelfTarget && !action.self_source_area)
+    {
         return true;
+    }
+    if engine::actor_cannot_target_others(state, actor)
+        || engine::is_untargetable(state, target)
+        || sustain_target_immune(state, actor, action, target)
+    {
+        return false;
     }
     let combatant = &state.combatants[target];
     if combatant.dormant || combatant.is_dead() {
@@ -197,22 +218,51 @@ pub(in crate::ai::tactics) fn action_legal_at_state(
     let Some(target) = target else {
         return true;
     };
-    if target == actor || action.target_type == TargetType::SelfTarget {
+    if target == actor || (action.target_type == TargetType::SelfTarget && !action.self_source_area)
+    {
         return true;
+    }
+    if engine::actor_cannot_target_others(state, actor)
+        || engine::is_untargetable(state, target)
+        || action_blocked_by_barrier(state, actor, target, action)
+        || sustain_target_immune(state, actor, action, target)
+    {
+        return false;
     }
     let to = state.combatants[target].position();
     if let Some(space) = state.space() {
-        let Some(feet) = space.distance(from, &to) else {
+        let spatial = engine::spatial_query_enabled(state);
+        let feet = if spatial {
+            engine::spatial_distance_from_position(state, actor, from, target)
+                .or_else(|| space.distance(from, &to))
+        } else {
+            space.distance(from, &to)
+        };
+        let Some(feet) = feet else {
             return false;
         };
+        let can_reach_melee = || {
+            if spatial {
+                engine::spatial_can_reach_from_position(state, actor, from, target, action.reach)
+                    .unwrap_or_else(|| space.can_reach(from, &to, action.reach))
+            } else {
+                space.can_reach(from, &to, action.reach)
+            }
+        };
         let in_range = match action.attack_kind {
-            Some(AttackKind::Melee) => space.can_reach(from, &to, action.reach),
+            Some(AttackKind::Melee) => can_reach_melee(),
             Some(AttackKind::Ranged) => action.attack_range.is_some_and(|[_, long]| feet <= long),
             Some(AttackKind::MeleeOrRanged) => {
-                space.can_reach(from, &to, action.reach)
-                    || action.attack_range.is_some_and(|[_, long]| feet <= long)
+                can_reach_melee() || action.attack_range.is_some_and(|[_, long]| feet <= long)
             }
-            None => action.range.is_none_or(|range| range <= 0 || feet <= range),
+            None => {
+                let limit = if action.self_source_area && action.area_radius > 0 {
+                    Some(action.area_radius)
+                } else {
+                    action.range
+                };
+                limit.is_none_or(|range| range <= 0 || feet <= range)
+            }
         };
         if !in_range {
             return false;
@@ -278,7 +328,7 @@ pub(in crate::ai::tactics) fn execute_candidate(
         }
         CandidateKind::Move { to, .. } => move_to(state, actor, to, rng, log),
         CandidateKind::Interact { object_id, .. } => {
-            if !interaction_legal(state, actor, object_id) {
+            if !interaction_legal(state, &state.combatants[actor].position(), object_id) {
                 bail!("scene object `{object_id}` is no longer reachable");
             }
             let name = state.combatants[actor].name.clone();
@@ -310,6 +360,13 @@ pub(in crate::ai::tactics) fn movement_legal(
     let Some(space) = state.space() else {
         return true;
     };
+    let budget = state.combatants[actor].speed_left;
+    if let Some(cost) = engine::spatial_route_cost(state, actor, position, budget) {
+        return cost <= budget;
+    }
+    if engine::spatial_query_enabled(state) && space.mode() == SceneMode::Grid {
+        return false;
+    }
     let start = state.combatants[actor].position();
     let blocked: Vec<Position> = state
         .combatants
@@ -320,12 +377,12 @@ pub(in crate::ai::tactics) fn movement_legal(
         .collect();
     space
         .route_cost(&start, position, &blocked)
-        .is_some_and(|cost| cost <= state.combatants[actor].speed_left)
+        .is_some_and(|cost| cost <= budget)
 }
 
 pub(in crate::ai::tactics) fn interaction_legal(
     state: &EncounterState,
-    actor: usize,
+    from: &Position,
     object_id: &str,
 ) -> bool {
     let Some(scene) = state.scene.as_deref() else {
@@ -342,9 +399,7 @@ pub(in crate::ai::tactics) fn interaction_legal(
         return false;
     }
     if scene.mode == SceneMode::Grid {
-        let actor_zone = state
-            .space()
-            .and_then(|space| space.zone_of(&state.combatants[actor].position()));
+        let actor_zone = state.space().and_then(|space| space.zone_of(from));
         if actor_zone.as_deref() != Some(object.zone.as_str()) {
             return false;
         }
@@ -412,7 +467,11 @@ pub(in crate::ai::tactics) fn unsupported_effects(action: &PlannedAction) -> Opt
                     walk(&effect.on_fail, support);
                     walk(&effect.on_success, support);
                 }
-                Effect::Damage(_) | Effect::Heal(_) | Effect::ApplyCondition(_) => {
+                Effect::Damage(_)
+                | Effect::Heal(_)
+                | Effect::TempHp(_)
+                | Effect::Teleport(_)
+                | Effect::ApplyCondition(_) => {
                     support.supported = true;
                 }
                 Effect::BasicAction(_) => support.supported = true,
@@ -428,6 +487,15 @@ pub(in crate::ai::tactics) fn unsupported_effects(action: &PlannedAction) -> Opt
                 Effect::Check(_) => support.unsupported.push("check"),
                 Effect::Note(_) => support.unsupported.push("note"),
                 Effect::ToggleTrigger(_) => support.unsupported.push("toggle_trigger"),
+                Effect::InterruptSpell(_) => support.unsupported.push("interrupt_spell"),
+                Effect::DispelMagic(_) => support.unsupported.push("dispel_magic"),
+                Effect::AdjustExhaustion(_) => support.unsupported.push("adjust_exhaustion"),
+                Effect::If(_) => support.unsupported.push("if"),
+                Effect::Kill(_) => support.unsupported.push("kill"),
+                Effect::Stabilize(_) => support.unsupported.push("stabilize"),
+                Effect::GrantAction(_) => support.unsupported.push("grant_action"),
+                Effect::ReduceDamage(_) => support.unsupported.push("reduce_damage"),
+                Effect::GrantBonusDie(_) => support.unsupported.push("grant_bonus_die"),
             }
         }
     }
@@ -474,7 +542,7 @@ pub(in crate::ai::tactics) fn action_consistency(
             RangePreference::Any => 0.0,
         };
     }
-    if profile.opening.iter().any(|id| id == &action.id) {
+    if !state.combatants[actor].opening_used && profile.opening.iter().any(|id| id == &action.id) {
         value += 2.0;
     }
     if profile.heal_downed && action.role == AiRole::Heal && state.combatants[target].hp <= 0 {
@@ -582,21 +650,52 @@ pub(in crate::ai::tactics) fn neighbour_positions(
     }
 }
 
-pub(in crate::ai::tactics) fn toward_position(
+pub(in crate::ai::tactics) fn toward_positions(
     space: &crate::space::SpaceView<'_>,
     from: &Position,
     to: &Position,
+    blocked: &[Position],
     budget: i32,
-) -> Option<Position> {
-    let (x, y) = from.cell_coords()?;
-    let (tx, ty) = to.cell_coords()?;
-    let steps = (budget / 5).max(1);
+) -> Vec<Position> {
+    let (Some((x, y)), Some((tx, ty))) = (from.cell_coords(), to.cell_coords()) else {
+        return Vec::new();
+    };
+    let max_steps = (budget / 5).max(1);
     let dx = (tx - x).signum();
     let dy = (ty - y).signum();
     let distance = (tx - x).abs().max((ty - y).abs());
-    let step = steps.min(distance);
-    let position = Position::cell(x + dx * step, y + dy * step);
-    space.contains(&position).then_some(position)
+    if distance <= 1 {
+        return Vec::new();
+    }
+    let step = max_steps.min(distance - 1);
+    let mut out = Vec::new();
+    let direct = Position::cell(x + dx * step, y + dy * step);
+    if space.contains(&direct) && !blocked.contains(&direct) {
+        out.push(direct);
+    } else {
+        for s in (1..step).rev() {
+            let cand = Position::cell(x + dx * s, y + dy * s);
+            if space.contains(&cand) && !blocked.contains(&cand) {
+                out.push(cand);
+                break;
+            }
+        }
+    }
+    // Oblique flank approaches around cover pillars or intervening blockers.
+    let flanks: &[(i32, i32)] = if dx != 0 && dy == 0 {
+        &[(dx, -1), (dx, 1)]
+    } else if dy != 0 && dx == 0 {
+        &[(-1, dy), (1, dy)]
+    } else {
+        &[(dx, 0), (0, dy)]
+    };
+    for &(fx, fy) in flanks {
+        let cand = Position::cell(x + fx * step.min(2), y + fy * step.min(2));
+        if space.contains(&cand) && !blocked.contains(&cand) && !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+    out
 }
 
 pub(in crate::ai::tactics) fn zone_of_position(

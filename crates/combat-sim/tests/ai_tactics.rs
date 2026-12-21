@@ -47,6 +47,7 @@ fn encounter_state(encounter: &str, party: &[&str], adds: &[(&str, &str, u32)]) 
                 zone: Some(zone.to_string()),
             })
             .collect(),
+        in_lair: false,
     };
     EncounterState::from_encounter(registry(), &options).expect("fixture encounter should build")
 }
@@ -677,7 +678,7 @@ fn quantitative_comparison_reports_improvement_and_parity() {
 
     let mut legacy_objective = objective_state.clone();
     let mut utility_objective = objective_state.clone();
-    let legacy_ai = Ai::prepare(&legacy_objective);
+    let legacy_ai = Ai::prepare_with(&legacy_objective, AiStrategy::LegacyHeuristic);
     let utility_ai = Ai::prepare_with(&utility_objective, AiStrategy::Utility);
     let mut rng = dice::seeded_rng(21);
     let mut log = Vec::new();
@@ -696,7 +697,7 @@ fn quantitative_comparison_reports_improvement_and_parity() {
     begin(&mut melee_state, "Striker X");
     let mut legacy_melee = melee_state.clone();
     let mut utility_melee = melee_state.clone();
-    let legacy_ai = Ai::prepare(&legacy_melee);
+    let legacy_ai = Ai::prepare_with(&legacy_melee, AiStrategy::LegacyHeuristic);
     let utility_ai = Ai::prepare_with(&utility_melee, AiStrategy::Utility);
     let mut rng = dice::seeded_rng(22);
     legacy_ai
@@ -719,4 +720,917 @@ fn quantitative_comparison_reports_improvement_and_parity() {
         utility_damage, legacy_damage,
         "the utility planner must not regress the baseline attack turn"
     );
+}
+
+fn push_inline_ability(
+    state: &mut EncounterState,
+    actor_name: &str,
+    ability_json: serde_json::Value,
+) {
+    let ability: combat_sim::content::schema::Ability =
+        serde_json::from_value(ability_json).expect("synthetic ability should deserialize");
+    let actor = index(state, actor_name);
+    let creature = Arc::make_mut(&mut state.combatants[actor].creature);
+    creature.actions.get_or_insert_with(Vec::new).push(
+        combat_sim::content::schema::AbilityEntry::Inline(Box::new(ability)),
+    );
+}
+
+fn apply_synthetic_condition(
+    state: &mut EncounterState,
+    target: &str,
+    id: &str,
+    def_json: serde_json::Value,
+) {
+    let definition: ConditionDef =
+        serde_json::from_value(def_json).expect("synthetic condition should deserialize");
+    let mut content = (*state.content).clone();
+    content.conditions.insert(
+        id.to_string(),
+        definition,
+        ContentSource::new("synthetic-test", None),
+    );
+    state.content = Arc::new(content);
+    let idx = index(state, target);
+    let condition: ActiveCondition = serde_json::from_value(json!({
+        "condition": id
+    }))
+    .expect("active condition should deserialize");
+    state.combatants[idx].conditions.push(condition);
+}
+
+#[test]
+fn j2_temp_hp_non_stacking_valuation_scales_with_existing_temp_hp() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    push_inline_ability(
+        &mut state,
+        "Striker X",
+        json!({
+            "id": "synth-temp-hp",
+            "name": "Synthetic Shell",
+            "activation": "bonus",
+            "target": {"type": "self"},
+            "ai": {"role": "buff"},
+            "effects": [
+                {"temp_hp": {"dice": "10"}}
+            ]
+        }),
+    );
+    begin(&mut state, "Striker X");
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let fresh_plan = ai.preview_turn(&state).expect("utility plan");
+    let fresh_score = fresh_plan
+        .candidates
+        .iter()
+        .find(|c| candidate_action(c) == Some("synth-temp-hp"))
+        .expect("temp_hp candidate should be supported when temp_hp == 0")
+        .score;
+    assert!(
+        fresh_score > 0.0,
+        "expected positive score, got {fresh_score}"
+    );
+
+    // Already having >= 10 temp HP yields 0 effective gain under non-stacking rules.
+    let striker = index(&state, "Striker X");
+    state.combatants[striker].temp_hp = 10;
+    let stacked_plan = ai.preview_turn(&state).expect("utility plan");
+    let stacked_score = stacked_plan
+        .candidates
+        .iter()
+        .find(|c| candidate_action(c) == Some("synth-temp-hp"))
+        .map(|c| c.score)
+        .unwrap_or(0.0);
+    assert!(
+        stacked_score < fresh_score,
+        "temp_hp score should drop when existing temp_hp already covers the grant (fresh={fresh_score}, stacked={stacked_score})"
+    );
+}
+
+#[test]
+fn j2_teleport_effect_is_supported_and_escapes_melee() {
+    let mut state = encounter_state("ai-fight", &["ai-ranger"], &[]);
+    install_scene(
+        &mut state,
+        grid_scene(&[
+            "###########",
+            "#.........#",
+            "#.........#",
+            "#.........#",
+            "###########",
+        ]),
+    );
+    set_cell(&mut state, "Ranger X", 5, 2);
+    set_cell(&mut state, "Dummy X", 6, 2);
+    push_inline_ability(
+        &mut state,
+        "Ranger X",
+        json!({
+            "id": "synth-blink-step",
+            "name": "Synthetic Step",
+            "activation": "bonus",
+            "target": {"type": "self"},
+            "ai": {"role": "defense"},
+            "effects": [
+                {"teleport": {"range": 30}}
+            ]
+        }),
+    );
+    begin(&mut state, "Ranger X");
+    let ranger = index(&state, "Ranger X");
+    state.combatants[ranger].action_used = true;
+    state.combatants[ranger].speed_left = 0;
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let plan = ai.preview_turn(&state).expect("utility plan");
+    assert!(
+        plan.candidates
+            .iter()
+            .any(|c| candidate_action(c) == Some("synth-blink-step")),
+        "teleport ability should be a supported candidate: rejected={:?}",
+        plan.rejected
+    );
+
+    let mut rng = dice::seeded_rng(41);
+    let mut log = Vec::new();
+    ai.take_turn(&mut state, &mut rng, &mut log)
+        .expect("teleport turn should succeed");
+    let cell = state.combatants[ranger].cell().expect("grid cell");
+    let dx = (cell[0] - 6).abs();
+    let dy = (cell[1] - 2).abs();
+    assert!(
+        dx.max(dy) > 1,
+        "expected teleport to move away from adjacent enemy at (6,2), landed at {cell:?}; log={log:?}"
+    );
+}
+
+#[test]
+fn j2_untargetable_target_is_skipped_by_utility_and_legacy() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[("ai-brute", "beta", 1)]);
+    apply_synthetic_condition(
+        &mut state,
+        "Dummy X",
+        "synth-banished",
+        json!({
+            "id": "synth-banished",
+            "untargetable": true
+        }),
+    );
+    begin(&mut state, "Striker X");
+
+    let utility_ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let plan = utility_ai.preview_turn(&state).expect("utility plan");
+    assert!(
+        !plan
+            .candidates
+            .iter()
+            .any(|c| candidate_target(c) == Some("Dummy X")),
+        "utility AI must skip untargetable combatant"
+    );
+    assert!(
+        plan.candidates
+            .iter()
+            .any(|c| candidate_target(c) == Some("Brute X")),
+        "utility AI should still target non-banished enemy"
+    );
+
+    let mut legacy_state = state.clone();
+    let legacy_ai = Ai::prepare_with(&legacy_state, AiStrategy::LegacyHeuristic);
+    let mut rng = dice::seeded_rng(42);
+    let mut log = Vec::new();
+    legacy_ai
+        .take_turn(&mut legacy_state, &mut rng, &mut log)
+        .expect("legacy turn");
+    assert!(
+        !log.iter().any(|line| line.contains("Dummy X")),
+        "legacy AI must skip untargetable combatant: {log:?}"
+    );
+}
+
+#[test]
+fn j2_cannot_target_others_restricts_ai_to_self_actions() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    push_inline_ability(
+        &mut state,
+        "Striker X",
+        json!({
+            "id": "synth-self-guard",
+            "name": "Synthetic Self Guard",
+            "activation": "action",
+            "target": {"type": "self"},
+            "ai": {"role": "buff"},
+            "effects": [
+                {"temp_hp": {"dice": "8"}}
+            ]
+        }),
+    );
+    apply_synthetic_condition(
+        &mut state,
+        "Striker X",
+        "synth-isolated",
+        json!({
+            "id": "synth-isolated",
+            "cannot_target_others": true
+        }),
+    );
+    begin(&mut state, "Striker X");
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let plan = ai.preview_turn(&state).expect("utility plan");
+    assert!(
+        !plan
+            .candidates
+            .iter()
+            .any(|c| candidate_target(c) == Some("Dummy X")),
+        "actor with cannot_target_others must not target enemies"
+    );
+    let selected = plan
+        .selected()
+        .expect("self-target action should be selected");
+    assert_eq!(candidate_action(selected), Some("synth-self-guard"));
+}
+
+#[test]
+fn j2_blocks_verbal_spells_skips_verbal_spell_when_silenced() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    push_inline_ability(
+        &mut state,
+        "Striker X",
+        json!({
+            "id": "synth-verbal-blast",
+            "name": "Synthetic Verbal Blast",
+            "activation": "action",
+            "range": 60,
+            "target": {"type": "creature"},
+            "ai": {"role": "damage"},
+            "spell": {
+                "level": 1,
+                "components": {"verbal": true, "somatic": true}
+            },
+            "effects": [
+                {"damage": {"dice": "6d6", "type": "force"}}
+            ]
+        }),
+    );
+    apply_synthetic_condition(
+        &mut state,
+        "Striker X",
+        "synth-silenced",
+        json!({
+            "id": "synth-silenced",
+            "blocks_verbal_spells": true
+        }),
+    );
+    begin(&mut state, "Striker X");
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let plan = ai.preview_turn(&state).expect("utility plan");
+    assert!(
+        !plan
+            .candidates
+            .iter()
+            .any(|c| candidate_action(c) == Some("synth-verbal-blast")),
+        "silenced actor must not select verbal spell"
+    );
+    assert!(
+        plan.rejected
+            .iter()
+            .any(|r| r.action_id == "synth-verbal-blast" && r.reason.contains("silenced")),
+        "expected silence rejection reason: {:?}",
+        plan.rejected
+    );
+}
+
+#[test]
+fn j2_blocks_spells_up_to_level_skips_low_level_spell_on_warded_target() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    push_inline_ability(
+        &mut state,
+        "Striker X",
+        json!({
+            "id": "synth-low-bolt",
+            "name": "Synthetic Low Bolt",
+            "activation": "action",
+            "range": 60,
+            "target": {"type": "creature"},
+            "ai": {"role": "damage"},
+            "spell": {
+                "level": 3,
+                "components": {"somatic": true}
+            },
+            "effects": [
+                {"damage": {"dice": "8d6", "type": "force"}}
+            ]
+        }),
+    );
+    let barrier_ability: combat_sim::content::schema::Ability = serde_json::from_value(json!({
+        "id": "synth-barrier",
+        "name": "Synthetic Barrier",
+        "activation": "action",
+        "target": {"type": "self"},
+        "zone": {
+            "area": {"radius": 10},
+            "blocks_spells_up_to_level": 5
+        }
+    }))
+    .expect("barrier ability should deserialize");
+    let mut content = (*state.content).clone();
+    content.abilities.insert(
+        "synth-barrier".to_string(),
+        barrier_ability,
+        ContentSource::new("synthetic-test", None),
+    );
+    state.content = Arc::new(content);
+    install_scene(
+        &mut state,
+        grid_scene(&[
+            "###########",
+            "#.........#",
+            "#.........#",
+            "#.........#",
+            "###########",
+        ]),
+    );
+    set_cell(&mut state, "Striker X", 1, 2);
+    set_cell(&mut state, "Dummy X", 7, 2);
+    let dummy = index(&state, "Dummy X");
+    let dummy_pos = state.combatants[dummy].position();
+    state.zones.push(combat_sim::state::ActiveZone {
+        id: "synth-barrier-1".to_string(),
+        ability: "synth-barrier".to_string(),
+        source: Some("Dummy X".to_string()),
+        cast_level: Some(6),
+        geometry: combat_sim::state::ZoneGeometry::Area {
+            shape: combat_sim::space::AreaShape::Sphere,
+            size_ft: 10,
+            width_ft: None,
+        },
+        origin: combat_sim::state::ZoneOrigin::Fixed {
+            position: dummy_pos,
+            facing: None,
+        },
+        follow_caster: false,
+        tags: Vec::new(),
+        dc: None,
+        remaining_rounds: Some(10),
+        concentration: false,
+        fired: Default::default(),
+        created_round: 1,
+        side: None,
+        anchored: false,
+        immune: Vec::new(),
+        manual: None,
+        damage_pool_remaining: None,
+        charge_stacks: 0,
+    });
+    begin(&mut state, "Striker X");
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let plan = ai.preview_turn(&state).expect("utility plan");
+    assert!(
+        !plan
+            .candidates
+            .iter()
+            .any(|c| candidate_action(c) == Some("synth-low-bolt")),
+        "level-3 spell must be skipped against target inside level-5 spell barrier"
+    );
+    let selected = plan.selected().expect("weapon fallback should be chosen");
+    assert_ne!(candidate_action(selected), Some("synth-low-bolt"));
+}
+
+#[test]
+fn j2_sustained_spell_reactivation_is_slot_free_while_concentrating() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    push_inline_ability(
+        &mut state,
+        "Striker X",
+        json!({
+            "id": "synth-sustain-beam",
+            "name": "Synthetic Sustain Beam",
+            "activation": "action",
+            "range": 60,
+            "target": {"type": "creature"},
+            "concentration": true,
+            "ai": {"role": "damage"},
+            "cost": {"resource": "slot-2", "amount": 1},
+            "spell": {
+                "level": 2,
+                "components": {"somatic": true}
+            },
+            "sustained_action": {
+                "activation": "bonus"
+            },
+            "effects": [
+                {"damage": {"dice": "4d6", "type": "radiant"}}
+            ]
+        }),
+    );
+    let striker = index(&state, "Striker X");
+    state.combatants[striker].resources.insert(
+        "slot-2".to_string(),
+        combat_sim::state::ResourceState {
+            current: 0,
+            max: 2,
+            recharge: combat_sim::content::schema::Recharge::Long,
+            short_rest_regain: None,
+        },
+    );
+    state.concentration.insert(
+        "Striker X".to_string(),
+        combat_sim::state::ConcentrationState {
+            ability: Some("synth-sustain-beam".to_string()),
+            round: 1,
+            cast_level: Some(2),
+            immune_targets: Vec::new(),
+        },
+    );
+    begin(&mut state, "Striker X");
+    // Main action already spent; sustaining uses the bonus action and costs 0 slots.
+    state.combatants[striker].action_used = true;
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let plan = ai.preview_turn(&state).expect("utility plan");
+    assert!(
+        plan.candidates
+            .iter()
+            .any(|c| candidate_action(c) == Some("synth-sustain-beam")),
+        "sustained spell should remain legal with 0 remaining slots: rejected={:?}",
+        plan.rejected
+    );
+
+    let mut rng = dice::seeded_rng(43);
+    let mut log = Vec::new();
+    let hp_before = state.combatants[index(&state, "Dummy X")].hp;
+    ai.take_turn(&mut state, &mut rng, &mut log)
+        .expect("sustained turn should succeed");
+    let hp_after = state.combatants[index(&state, "Dummy X")].hp;
+    assert!(
+        hp_after < hp_before,
+        "sustained reactivation should deal damage without spending a slot: {log:?}"
+    );
+    assert_eq!(state.combatants[striker].resources["slot-2"].current, 0);
+}
+
+#[test]
+fn j2_teleport_respects_sight_and_blocking_zones() {
+    // Wall along x=5 completely separates the left room (x in 1..=4) from the
+    // farther right room (x in 6..=9), so cells with x >= 6 have Total cover
+    // from (4,2). A BlocksMovement zone also covers (1,2) in the left room.
+    let map = [
+        "###########",
+        "#....#....#",
+        "#....#....#",
+        "#....#....#",
+        "###########",
+    ];
+    let install_barrier = |state: &mut EncounterState| {
+        let barrier_ability: combat_sim::content::schema::Ability = serde_json::from_value(json!({
+            "id": "synth-wall-barrier",
+            "name": "Synthetic Wall Barrier",
+            "activation": "action",
+            "target": {"type": "zone"},
+            "zone": {
+                "area": {"shape": "sphere", "radius": 0},
+                "tags": ["blocks_movement"]
+            }
+        }))
+        .expect("barrier ability deserializes");
+        let mut content = (*state.content).clone();
+        content.abilities.insert(
+            "synth-wall-barrier".to_string(),
+            barrier_ability,
+            ContentSource::new("synthetic-test", None),
+        );
+        state.content = Arc::new(content);
+        state.zones.push(combat_sim::state::ActiveZone {
+            id: "synth-wall-barrier-1".to_string(),
+            ability: "synth-wall-barrier".to_string(),
+            source: Some("Dummy X".to_string()),
+            cast_level: Some(5),
+            geometry: combat_sim::state::ZoneGeometry::Area {
+                shape: combat_sim::space::AreaShape::Sphere,
+                size_ft: 0,
+                width_ft: None,
+            },
+            origin: combat_sim::state::ZoneOrigin::Fixed {
+                position: combat_sim::space::Position::cell(1, 2),
+                facing: None,
+            },
+            follow_caster: false,
+            tags: vec![combat_sim::content::schema::ZoneTag::BlocksMovement],
+            dc: None,
+            remaining_rounds: Some(10),
+            concentration: false,
+            fired: Default::default(),
+            created_round: 1,
+            side: None,
+            anchored: false,
+            immune: Vec::new(),
+            manual: None,
+            damage_pool_remaining: None,
+            charge_stacks: 0,
+        });
+    };
+
+    // Subcase A: require_sight = true (Misty Step style) -> must stay in left room (x < 5)
+    // and avoid the BlocksMovement cell (1,2).
+    {
+        let mut state = encounter_state("ai-fight", &["ai-ranger"], &[]);
+        install_scene(&mut state, grid_scene(&map));
+        set_cell(&mut state, "Ranger X", 3, 2);
+        set_cell(&mut state, "Dummy X", 4, 2);
+        install_barrier(&mut state);
+        push_inline_ability(
+            &mut state,
+            "Ranger X",
+            json!({
+                "id": "synth-sight-step",
+                "name": "Synthetic Sight Step",
+                "activation": "bonus",
+                "target": {"type": "self"},
+                "ai": {"role": "defense"},
+                "effects": [
+                    {"teleport": {"range": 30, "require_sight": true}}
+                ]
+            }),
+        );
+        begin(&mut state, "Ranger X");
+        let ranger = index(&state, "Ranger X");
+        state.combatants[ranger].action_used = true;
+        state.combatants[ranger].speed_left = 0;
+
+        let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+        let mut rng = dice::seeded_rng(44);
+        let mut log = Vec::new();
+        ai.take_turn(&mut state, &mut rng, &mut log)
+            .expect("sight-restricted teleport should not choose blocked cell behind wall");
+        let cell = state.combatants[ranger].cell().expect("grid cell");
+        assert!(
+            cell[0] < 5,
+            "require_sight=true teleport must not cross total-cover wall at x=5, landed at {cell:?}; log={log:?}"
+        );
+        assert_ne!(
+            cell,
+            [1, 2],
+            "teleport must not enter BlocksMovement zone cell (1,2); log={log:?}"
+        );
+        assert!(
+            (4 - cell[0]).max((2 - cell[1]).abs()) > 1,
+            "teleport should move farther from adjacent Dummy X at (4,2), landed at {cell:?}"
+        );
+    }
+
+    // Subcase B: require_sight = false (Dimension Door blind teleport) -> may jump behind wall x >= 6.
+    {
+        let mut state = encounter_state("ai-fight", &["ai-ranger"], &[]);
+        install_scene(&mut state, grid_scene(&map));
+        set_cell(&mut state, "Ranger X", 3, 2);
+        set_cell(&mut state, "Dummy X", 4, 2);
+        push_inline_ability(
+            &mut state,
+            "Ranger X",
+            json!({
+                "id": "synth-blind-door",
+                "name": "Synthetic Blind Door",
+                "activation": "bonus",
+                "target": {"type": "self"},
+                "ai": {"role": "defense"},
+                "effects": [
+                    {"teleport": {"range": 30, "require_sight": false}}
+                ]
+            }),
+        );
+        begin(&mut state, "Ranger X");
+        let ranger = index(&state, "Ranger X");
+        state.combatants[ranger].action_used = true;
+        state.combatants[ranger].speed_left = 0;
+
+        let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+        let mut rng = dice::seeded_rng(45);
+        let mut log = Vec::new();
+        ai.take_turn(&mut state, &mut rng, &mut log)
+            .expect("blind teleport should succeed");
+        let cell = state.combatants[ranger].cell().expect("grid cell");
+        assert!(
+            cell[0] > 5,
+            "require_sight=false blind teleport can reach farther open room behind wall x=5, landed at {cell:?}; log={log:?}"
+        );
+    }
+}
+
+#[test]
+fn k1_melee_multiattack_approaches_and_strikes_from_range() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[("ai-brute", "beta", 1)]);
+    install_scene(
+        &mut state,
+        grid_scene(&[
+            "###########",
+            "#.........#",
+            "#.........#",
+            "#.........#",
+            "###########",
+        ]),
+    );
+    set_cell(&mut state, "Striker X", 2, 2);
+    set_cell(&mut state, "Brute X", 6, 2); // 20 ft away (within 30 ft walk speed)
+    let dummy = index(&state, "Dummy X");
+    state.combatants[dummy].dead = true;
+    state.combatants[dummy].hp = 0;
+
+    begin(&mut state, "Brute X");
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let mut rng = dice::seeded_rng(51);
+    let mut log = Vec::new();
+    ai.take_turn(&mut state, &mut rng, &mut log)
+        .expect("brute multiattack turn should succeed");
+
+    let claw_hits = log.iter().filter(|line| line.contains("Claw Test")).count();
+    assert!(
+        claw_hits >= 2,
+        "melee brute should move into reach and execute both multiattack claws, got {claw_hits}: {log:?}"
+    );
+}
+
+#[test]
+fn k1_melee_dashes_to_close_distance_beyond_walk_speed() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    install_scene(
+        &mut state,
+        grid_scene(&[
+            "#############",
+            "#...........#",
+            "#...........#",
+            "#...........#",
+            "#############",
+        ]),
+    );
+    set_cell(&mut state, "Striker X", 1, 2);
+    set_cell(&mut state, "Dummy X", 9, 2); // 40 ft away (exceeds 30 ft walk speed)
+    begin(&mut state, "Striker X");
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let mut rng = dice::seeded_rng(52);
+    let mut log = Vec::new();
+    ai.take_turn(&mut state, &mut rng, &mut log)
+        .expect("melee dash approach should succeed");
+
+    let striker_cell = state.combatants[index(&state, "Striker X")]
+        .cell()
+        .expect("grid cell");
+    let dist_cells = (9 - striker_cell[0]).abs().max((2 - striker_cell[1]).abs());
+    assert!(
+        dist_cells <= 1,
+        "melee striker should Dash to close a 40 ft gap to within 5 ft, ended at {striker_cell:?}; log={log:?}"
+    );
+    assert!(
+        log.iter().any(|line| line.to_lowercase().contains("dash")),
+        "expected Dash in turn log: {log:?}"
+    );
+}
+
+#[test]
+fn k1_bonus_disengage_does_not_move_before_disengaging() {
+    let mut state = encounter_state("ai-fight", &["ai-ranger"], &[("ai-sentry", "beta", 1)]);
+    install_scene(
+        &mut state,
+        grid_scene(&[
+            "###########",
+            "#.........#",
+            "#.........#",
+            "#.........#",
+            "###########",
+        ]),
+    );
+    set_cell(&mut state, "Ranger X", 4, 2);
+    set_cell(&mut state, "Sentry X", 5, 2); // adjacent melee threat with reaction available
+    let dummy = index(&state, "Dummy X");
+    state.combatants[dummy].dead = true;
+    state.combatants[dummy].hp = 0;
+
+    begin(&mut state, "Ranger X");
+    let ranger = index(&state, "Ranger X");
+    state.combatants[ranger].action_used = true; // focus on bonus disengage + movement
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let mut rng = dice::seeded_rng(53);
+    let mut log = Vec::new();
+    ai.take_turn(&mut state, &mut rng, &mut log)
+        .expect("bonus disengage turn should succeed");
+
+    assert!(
+        !log.iter()
+            .any(|line| line.to_lowercase().contains("opportunity attack")),
+        "bonus disengage must not attach a pre-action movement waypoint that provokes OA: {log:?}"
+    );
+}
+
+#[test]
+fn k1_airborne_ranged_keeps_altitude_during_reposition() {
+    let mut state = encounter_state("ai-fight", &["ai-ranger"], &[("ai-brute", "beta", 1)]);
+    install_scene(
+        &mut state,
+        grid_scene(&[
+            "###########",
+            "#..h......#",
+            "#.........#",
+            "#.........#",
+            "###########",
+        ]),
+    );
+    set_cell(&mut state, "Ranger X", 2, 2);
+    set_cell(&mut state, "Brute X", 6, 2);
+    let dummy = index(&state, "Dummy X");
+    state.combatants[dummy].dead = true;
+    state.combatants[dummy].hp = 0;
+
+    let ranger = index(&state, "Ranger X");
+    state.combatants[ranger].vertical = Some(
+        combat_sim::space::VerticalState::new(20, combat_sim::space::FlightState::Flying, 0)
+            .expect("valid flying altitude"),
+    );
+
+    begin(&mut state, "Ranger X");
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let mut rng = dice::seeded_rng(54);
+    let mut log = Vec::new();
+    ai.take_turn(&mut state, &mut rng, &mut log)
+        .expect("airborne ranged turn should succeed");
+
+    assert_eq!(
+        state.combatants[ranger].vertical_state().altitude_ft,
+        20,
+        "airborne ranged unit must not drop to ground cover/reposition waypoint: {log:?}"
+    );
+}
+
+#[test]
+fn k1_dash_at_is_fail_closed_with_zero_side_effects() {
+    // 1. action_used == true -> Err, action_used & speed_left unchanged.
+    {
+        let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+        begin(&mut state, "Striker X");
+        let striker = index(&state, "Striker X");
+        state.combatants[striker].action_used = true;
+        let speed_before = state.combatants[striker].speed_left;
+        let mut log = Vec::new();
+        let err = combat_sim::engine::dash_at(&mut state, striker, &mut log)
+            .expect_err("dash_at must fail when action is already used");
+        assert!(
+            err.to_string().contains("action"),
+            "unexpected error: {err}"
+        );
+        assert!(state.combatants[striker].action_used);
+        assert_eq!(state.combatants[striker].speed_left, speed_before);
+    }
+
+    // 2. effective_speed <= 0 (speed_zero condition) -> Err, action_used & speed_left unchanged.
+    {
+        let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+        apply_synthetic_condition(
+            &mut state,
+            "Striker X",
+            "synth-rooted",
+            json!({
+                "id": "synth-rooted",
+                "flags": ["speed_zero"]
+            }),
+        );
+        begin(&mut state, "Striker X");
+        let striker = index(&state, "Striker X");
+        let speed_before = state.combatants[striker].speed_left;
+        let mut log = Vec::new();
+        let err = combat_sim::engine::dash_at(&mut state, striker, &mut log)
+            .expect_err("dash_at must fail when effective_speed <= 0");
+        assert!(
+            err.to_string().contains("0 speed"),
+            "unexpected error: {err}"
+        );
+        assert!(!state.combatants[striker].action_used);
+        assert_eq!(state.combatants[striker].speed_left, speed_before);
+    }
+
+    // 3. Incapacitated -> Err, action_used & speed_left unchanged.
+    {
+        let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+        apply_synthetic_condition(
+            &mut state,
+            "Striker X",
+            "synth-incap",
+            json!({
+                "id": "synth-incap",
+                "flags": ["incapacitated"]
+            }),
+        );
+        begin(&mut state, "Striker X");
+        let striker = index(&state, "Striker X");
+        let speed_before = state.combatants[striker].speed_left;
+        let mut log = Vec::new();
+        let err = combat_sim::engine::dash_at(&mut state, striker, &mut log)
+            .expect_err("dash_at must fail when incapacitated");
+        assert!(
+            err.to_string().to_lowercase().contains("incapacitated")
+                || err.to_string().to_lowercase().contains("cannot act"),
+            "unexpected error: {err}"
+        );
+        assert!(!state.combatants[striker].action_used);
+        assert_eq!(state.combatants[striker].speed_left, speed_before);
+    }
+}
+
+#[test]
+fn k1_melee_does_not_waste_action_on_dash_when_blocked_by_wall() {
+    // Wall along x=5 completely seals the left room from the right room.
+    // Striker X starts at (1,2) and walks up to (4,2) next to the wall, where
+    // no further Approach move exists; Utility must not burn its Action on Dash.
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    install_scene(
+        &mut state,
+        grid_scene(&[
+            "###########",
+            "#....#....#",
+            "#....#....#",
+            "#....#....#",
+            "###########",
+        ]),
+    );
+    set_cell(&mut state, "Striker X", 1, 2);
+    set_cell(&mut state, "Dummy X", 8, 2);
+    begin(&mut state, "Striker X");
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let mut rng = dice::seeded_rng(55);
+    let mut log = Vec::new();
+    ai.take_turn(&mut state, &mut rng, &mut log)
+        .expect("blocked melee turn should succeed without panicking");
+
+    let striker = index(&state, "Striker X");
+    assert!(
+        !log.iter().any(|line| line.to_lowercase().contains("dash")),
+        "blocked melee actor must not burn Action on Dash when no follow-up approach exists: {log:?}"
+    );
+    assert!(
+        !state.combatants[striker].action_used,
+        "Action must remain unspent when Dash has no executable follow-up approach: {log:?}"
+    );
+}
+
+#[test]
+fn k1_reach_weapon_already_within_10ft_does_not_erroneously_dash() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    install_scene(
+        &mut state,
+        grid_scene(&[
+            "#############",
+            "#...........#",
+            "#...........#",
+            "#...........#",
+            "#############",
+        ]),
+    );
+    set_cell(&mut state, "Striker X", 1, 2);
+    set_cell(&mut state, "Dummy X", 9, 2); // 40 ft away; 30 ft walk reaches (7,2) = 10 ft away!
+    let striker = index(&state, "Striker X");
+    {
+        let creature = Arc::make_mut(&mut state.combatants[striker].creature);
+        if let Some(attacks) = creature.attacks.as_mut() {
+            for atk in attacks.iter_mut() {
+                atk.reach = Some(10);
+            }
+        }
+    }
+    begin(&mut state, "Striker X");
+
+    let ai = Ai::prepare_with(&state, AiStrategy::Utility);
+    let mut rng = dice::seeded_rng(56);
+    let mut log = Vec::new();
+    ai.take_turn(&mut state, &mut rng, &mut log)
+        .expect("10-ft reach turn should succeed");
+
+    assert!(
+        !log.iter().any(|line| line.to_lowercase().contains("dash")),
+        "10-ft reach polearm already within 10 ft after walk must not trigger Dash: {log:?}"
+    );
+}
+
+#[test]
+fn grid_objective_is_validated_at_planned_destination() {
+    let mut state = encounter_state("ai-fight", &["ai-striker"], &[]);
+    let mut scene = grid_scene(&["############", "#..L.....B.#", "############"]);
+    scene["grid"]["legend"]["L"] = json!({"zone":"alpha"});
+    scene["grid"]["legend"]["."] = json!({"zone":"open"});
+    scene["objects"] = objective_scene()["objects"].clone();
+    scene["triggers"] = objective_scene()["triggers"].clone();
+    scene["grid"]["legend"]["B"] = json!({"zone":"beta"});
+    install_scene(&mut state, scene);
+    set_cell(&mut state, "Striker X", 1, 1);
+    set_cell(&mut state, "Dummy X", 10, 1);
+    begin(&mut state, "Striker X");
+    let ai = Ai::prepare(&state);
+    let plan = ai.preview_turn(&state).unwrap();
+    assert!(
+        matches!(&plan.selected().expect("candidate").kind, CandidateKind::Interact {object_id,..} if object_id=="gate-lever")
+    );
+    let mut log = Vec::new();
+    ai.take_turn(&mut state, &mut dice::seeded_rng(8), &mut log)
+        .unwrap();
+    assert!(!trigger_enabled(&state, "gate"));
 }

@@ -24,6 +24,38 @@ impl DiceExpr {
         self.roll_terms(&self.terms, rng)
     }
 
+    /// Evaluates the expression with every die taking its maximum face value.
+    pub fn roll_max(&self) -> RollRecord {
+        let mut dice = Vec::new();
+        let mut sum = i64::from(self.modifier);
+        for &(count, sides) in &self.terms {
+            let max_face = i32::try_from(sides).expect("die sides do not fit in i32");
+            for _ in 0..count {
+                dice.push(max_face);
+                sum += i64::from(max_face);
+            }
+        }
+        let total = i32::try_from(sum).expect("dice total overflowed i32");
+        let text = if dice.is_empty() {
+            total.to_string()
+        } else {
+            let shown: Vec<String> = dice.iter().map(ToString::to_string).collect();
+            format!(
+                "{}({}){}={total}",
+                format_terms(&self.terms),
+                shown.join(","),
+                modifier_text(self.modifier)
+            )
+        };
+        RollRecord {
+            formula: format_formula(&self.terms, self.modifier),
+            dice,
+            modifier: self.modifier,
+            total,
+            text,
+        }
+    }
+
     /// Rolls the expression with every dice term doubled.
     ///
     /// This is the critical-hit form: the number of dice is doubled, not the
@@ -64,6 +96,71 @@ impl DiceExpr {
         rng: &mut R,
     ) -> RollRecord {
         self.roll_adjusted(min, true, doubled, rng)
+    }
+
+    /// Rolls the expression and rerolls up to `max_rerolls` lowest dice once
+    /// (keeping the new roll), used by Empowered metamagic. Rerolled dice show
+    /// as `1→5`.
+    pub fn roll_empowered<R: DiceRng + ?Sized>(
+        &self,
+        max_rerolls: u32,
+        doubled: bool,
+        rng: &mut R,
+    ) -> RollRecord {
+        let terms: Vec<(u32, u32)> = self
+            .terms
+            .iter()
+            .map(|&(c, s)| (if doubled { c * 2 } else { c }, s))
+            .collect();
+        let mut rolled: Vec<(u32, u32)> = Vec::new();
+        for &(count, sides) in &terms {
+            for _ in 0..count {
+                rolled.push((rng.roll_die(sides), sides));
+            }
+        }
+        let mut indices: Vec<usize> = (0..rolled.len())
+            .filter(|&i| rolled[i].0 <= rolled[i].1 / 2)
+            .collect();
+        indices.sort_by_key(|&i| rolled[i].0);
+        indices.truncate(max_rerolls as usize);
+        let mut rerolled: Vec<Option<u32>> = vec![None; rolled.len()];
+        for idx in indices {
+            let sides = rolled[idx].1;
+            rerolled[idx] = Some(rng.roll_die(sides));
+        }
+        let mut dice = Vec::with_capacity(rolled.len());
+        let mut shown = Vec::with_capacity(rolled.len());
+        let mut sum = i64::from(self.modifier);
+        for (idx, &(first, _)) in rolled.iter().enumerate() {
+            let final_val = if let Some(second) = rerolled[idx] {
+                shown.push(format!("{first}→{second}"));
+                second
+            } else {
+                shown.push(first.to_string());
+                first
+            };
+            let value = i32::try_from(final_val).expect("die result does not fit in i32");
+            dice.push(value);
+            sum += i64::from(value);
+        }
+        let total = i32::try_from(sum).expect("dice total overflowed i32");
+        let text = if dice.is_empty() {
+            total.to_string()
+        } else {
+            format!(
+                "{}({}){}={total}",
+                format_terms(&terms),
+                shown.join(","),
+                modifier_text(self.modifier)
+            )
+        };
+        RollRecord {
+            formula: format_formula(&terms, self.modifier),
+            dice,
+            modifier: self.modifier,
+            total,
+            text,
+        }
     }
 
     fn roll_adjusted<R: DiceRng + ?Sized>(

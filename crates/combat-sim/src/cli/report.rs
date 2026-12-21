@@ -23,6 +23,16 @@ pub(super) fn print_status(ctx: &crate::service::Context, json: bool, hide_dc: b
     Ok(())
 }
 
+/// Render the read-only `zone list` projection: JSON array or text lines.
+pub(super) fn print_zone_list(ctx: &crate::service::Context, json: bool) -> Result<()> {
+    let response = crate::service::zone_list(ctx, json)?;
+    match response.json {
+        Some(value) => println!("{}", serde_json::to_string_pretty(&value)?),
+        None => print_lines(&response.lines),
+    }
+    Ok(())
+}
+
 pub(super) fn print_log(
     state_path: &Path,
     tail: Option<usize>,
@@ -60,6 +70,45 @@ pub(super) fn print_scene(state_path: &Path) -> Result<()> {
         .with_context(|| format!("failed to load state {}", state_path.display()))?;
     for line in engine::scene_text(&state) {
         println!("{line}");
+    }
+    Ok(())
+}
+
+pub(super) fn print_map(
+    state_path: &Path,
+    player: bool,
+    json: bool,
+    radius: Option<i32>,
+    center: Option<String>,
+    mask: &crate::player::PlayerMask,
+) -> Result<()> {
+    let state = EncounterState::load(state_path)
+        .with_context(|| format!("failed to load state {}", state_path.display()))?;
+    let report = engine::render_map(
+        &state,
+        mask,
+        &engine::MapOptions {
+            player,
+            radius,
+            center,
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_lines(&report.render_lines());
+    }
+    Ok(())
+}
+
+pub(super) fn print_turn_brief(state_path: &Path, who: Option<String>, json: bool) -> Result<()> {
+    let state = EncounterState::load(state_path)
+        .with_context(|| format!("failed to load state {}", state_path.display()))?;
+    let report = engine::build_turn_brief(&state, who.as_deref())?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_lines(&report.render_lines());
     }
     Ok(())
 }

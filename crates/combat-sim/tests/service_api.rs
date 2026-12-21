@@ -85,6 +85,7 @@ fn encounter(scratch: &Scratch, label: &str, party: &[&str]) -> PathBuf {
             party: party.iter().map(|id| id.to_string()).collect(),
             party_zone: None,
             adds: Vec::new(),
+            in_lair: false,
         },
     )
     .expect("synthetic encounter builds");
@@ -126,8 +127,11 @@ fn attack_request() -> AttackRequest {
         nonlethal: false,
         unarmed: false,
         offhand: false,
+        adjacent: false,
         one: false,
         force: false,
+        use_bi: false,
+        use_inspiration: false,
     }
 }
 
@@ -173,8 +177,11 @@ fn request_json_matches_the_cli_reaction_protocol() {
         nonlethal: request.nonlethal,
         unarmed: request.unarmed,
         offhand: request.offhand,
+        adjacent: request.adjacent,
         one: request.one,
         force: request.force,
+        use_bi: request.use_bi,
+        use_inspiration: request.use_inspiration,
     };
     assert_eq!(
         request.to_command_json(),
@@ -196,6 +203,17 @@ fn request_json_matches_the_cli_reaction_protocol() {
         no_reactions: false,
         nonlethal: false,
         force: false,
+        exempt: Vec::new(),
+        unanchored: false,
+        ring: false,
+        side: None,
+        facing: None,
+        no_legendary_resist: false,
+        use_legendary_resist: false,
+        sustain: false,
+        amount: None,
+        metamagic: None,
+        scroll: false,
     };
     let cli = combat_sim::cli::Command::Cast {
         who: cast.who.clone(),
@@ -211,12 +229,72 @@ fn request_json_matches_the_cli_reaction_protocol() {
         no_reactions: cast.no_reactions,
         nonlethal: cast.nonlethal,
         force: cast.force,
+        exempt: cast.exempt.clone(),
+        unanchored: cast.unanchored,
+        ring: cast.ring,
+        side: None,
+        facing: None,
+        no_legendary_resist: cast.no_legendary_resist,
+        use_legendary_resist: cast.use_legendary_resist,
+        sustain: cast.sustain,
+        amount: cast.amount,
+        metamagic: None,
+        scroll: cast.scroll,
     };
     assert_eq!(
         cast.to_command_json(),
         serde_json::to_value(&cli).expect("serialize CLI command"),
         "a service Cast must store the same pending command as the CLI"
     );
+}
+
+/// Pending files written before `--exempt` existed must keep loading: the new
+/// `CastRequest` field is `#[serde(default)]`.
+#[test]
+fn old_pending_cast_json_without_exempt_still_parses() {
+    let json = serde_json::json!({
+        "who": "Caster C",
+        "ability": "focus-spell",
+        "targets": ["Brute A"],
+        "option": null,
+        "slot": 1,
+        "material": null,
+        "ignore_components": false,
+        "confirm_manual": null,
+        "adv": false,
+        "dis": false,
+        "no_reactions": false,
+        "nonlethal": false,
+        "force": false
+    });
+    let request: CastRequest =
+        serde_json::from_value(json).expect("old pending cast JSON without `exempt` must parse");
+    assert!(request.exempt.is_empty());
+    assert!(!request.unanchored);
+    assert!(!request.sustain);
+}
+
+/// Pending attack files written before `--adjacent` existed must keep loading:
+/// the new `AttackRequest` field is `#[serde(default)]`.
+#[test]
+fn old_pending_attack_json_without_adjacent_still_parses() {
+    let json = serde_json::json!({
+        "attacker": "Brute A",
+        "target": "Warden B",
+        "attack": "club",
+        "adv": false,
+        "dis": false,
+        "multi": false,
+        "no_reactions": false,
+        "nonlethal": false,
+        "unarmed": false,
+        "offhand": false,
+        "one": false,
+        "force": false
+    });
+    let request: AttackRequest = serde_json::from_value(json)
+        .expect("old pending attack JSON without `adjacent` must parse");
+    assert!(!request.adjacent);
 }
 
 #[test]
@@ -381,6 +459,7 @@ fn cast_goes_through_the_service_layer() {
             party: vec!["caster-c".to_string()],
             party_zone: None,
             adds: Vec::new(),
+            in_lair: false,
         },
     )
     .expect("encounter builds");
@@ -410,6 +489,17 @@ fn cast_goes_through_the_service_layer() {
             no_reactions: false,
             nonlethal: false,
             force: false,
+            exempt: Vec::new(),
+            unanchored: false,
+            ring: false,
+            side: None,
+            facing: None,
+            no_legendary_resist: false,
+            use_legendary_resist: false,
+            sustain: false,
+            amount: None,
+            metamagic: None,
+            scroll: false,
         },
     )
     .expect("cast resolves");
@@ -456,6 +546,7 @@ fn player_projection_and_response_fields_are_explicit() {
         "outcome",
         "combatants",
         "pending_reaction",
+        "zones",
     ];
     for key in &top {
         assert!(allowed_top.contains(key), "unexpected status field {key}");
@@ -770,6 +861,7 @@ impl Protected {
                 party: vec!["striker-a".to_string(), "warden-b".to_string()],
                 party_zone: None,
                 adds: Vec::new(),
+                in_lair: false,
             },
         )
         .expect("protected encounter builds");

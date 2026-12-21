@@ -1,21 +1,54 @@
 use super::*;
 
-/// YAML for the ad-hoc `quick` scene and encounter.
+/// YAML for the ad-hoc `quick` scene and encounter (default `grid` mode).
 pub fn quick_yaml(foes: &[String], distance: i32, light: &str) -> Result<String> {
+    quick_yaml_with_mode(foes, distance, light, QuickModeArg::Grid)
+}
+
+/// YAML for the ad-hoc `quick` scene and encounter in `grid` or `totm` mode.
+pub fn quick_yaml_with_mode(
+    foes: &[String],
+    distance: i32,
+    light: &str,
+    mode: QuickModeArg,
+) -> Result<String> {
     if !["bright", "dim", "dark"].contains(&light) {
         bail!("--light must be bright, dim or dark");
     }
     if distance < 0 {
         bail!("--distance must be 0 or more");
     }
+    let default_zone = match mode {
+        QuickModeArg::Grid => "far",
+        QuickModeArg::Totm => {
+            if distance <= 5 {
+                "engaged"
+            } else if distance <= 35 {
+                "near"
+            } else {
+                "far"
+            }
+        }
+    };
     let mut members = String::new();
     for spec in foes {
         let (rest, zone) = match spec.split_once('@') {
             Some((r, z)) => (r, z.trim()),
-            None => (spec.as_str(), "far"),
+            None => (spec.as_str(), default_zone),
         };
-        if zone != "near" && zone != "far" {
-            bail!("foe zone must be `near` or `far`, got `{zone}`");
+        match mode {
+            QuickModeArg::Grid => {
+                if zone != "near" && zone != "far" {
+                    bail!("foe zone must be `near` or `far`, got `{zone}`");
+                }
+            }
+            QuickModeArg::Totm => {
+                if !matches!(zone, "engaged" | "near" | "far") {
+                    bail!(
+                        "foe zone in totm mode must be `engaged`, `near`, or `far`, got `{zone}`"
+                    );
+                }
+            }
         }
         let (id, count) = match rest.split_once(':') {
             Some((i, n)) => (
@@ -39,45 +72,282 @@ pub fn quick_yaml(foes: &[String], distance: i32, light: &str) -> Result<String>
             "      - {{creature: {id}, count: {count}, zone: {zone}}}\n"
         ));
     }
-    // A grid so creatures really close the distance: 5 rows, the party in
-    // the left column (`n`), foes in the right one (`f`).
-    let cols = (distance / 5).max(1) as usize + 1;
-    let row = format!("n{}f", ".".repeat(cols - 1));
-    let rows: String = (0..5).map(|_| format!("        - \"{row}\"\n")).collect();
-    Ok(format!(
-        "scenes:\n  - id: quick-scene\n    name: Quick encounter\n    mode: grid\n    light: {light}\n    grid:\n      cell: 5\n      legend:\n        \".\": {{}}\n        \"n\": {{zone: near}}\n        \"f\": {{zone: far}}\n      rows:\n{rows}encounters:\n  - id: quick\n    name: Quick encounter\n    scene: quick-scene\n    party_zone: near\n    members:\n{members}"
-    ))
+    match mode {
+        QuickModeArg::Grid => {
+            // A grid so creatures really close the distance: 5 rows, the party in
+            // the left column (`n`), foes in `f` exactly `distance` ft away (rounded
+            // down to a 5 ft cell, at least one cell apart).
+            let gap = (distance / 5).max(1) as usize;
+            let row = format!("n{}f", ".".repeat(gap - 1));
+            let rows: String = (0..5).map(|_| format!("        - \"{row}\"\n")).collect();
+            Ok(format!(
+                "scenes:\n  - id: quick-scene\n    name: Quick encounter\n    mode: grid\n    light: {light}\n    grid:\n      cell: 5\n      legend:\n        \".\": {{}}\n        \"n\": {{zone: near}}\n        \"f\": {{zone: far}}\n      rows:\n{rows}encounters:\n  - id: quick\n    name: Quick encounter\n    scene: quick-scene\n    party_zone: near\n    members:\n{members}"
+            ))
+        }
+        QuickModeArg::Totm => {
+            // Theater of the Mind 3-band zone graph: engaged (近身) <-> near (中距, 30 ft) <-> far (远距, 60 ft).
+            Ok(format!(
+                "scenes:\n  - id: quick-scene\n    name: Quick encounter (ToTM)\n    mode: zones\n    light: {light}\n    zones:\n      - id: engaged\n        name: Engaged (近身)\n      - id: near\n        name: Near (中距)\n      - id: far\n        name: Far (远距)\n    edges:\n      - {{a: engaged, b: near, distance: 30}}\n      - {{a: near, b: far, distance: 60}}\nencounters:\n  - id: quick\n    name: Quick encounter (ToTM)\n    scene: quick-scene\n    party_zone: engaged\n    members:\n{members}"
+            ))
+        }
+    }
 }
 
+/// Original geometric Theater of the Mind AoE target estimate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AoeEstimate {
+    pub shape: &'static str,
+    pub size_ft: i32,
+    pub density: &'static str,
+    pub base_targets: u32,
+    pub estimated_targets: u32,
+    pub formula: &'static str,
+    pub source: &'static str,
+}
+
+/// Estimate affected targets in Theater of the Mind using a simple original
+/// geometric spacing heuristic (rounded up, minimum 1).
+pub fn estimate_aoe(
+    shape: AoeShapeArg,
+    size_ft: i32,
+    density: AoeDensityArg,
+) -> Result<AoeEstimate> {
+    if size_ft <= 0 {
+        bail!("--size must be a positive number of feet (got {size_ft})");
+    }
+    let size = size_ft as u32;
+    let (divisor, formula) = match shape {
+        AoeShapeArg::Cone => (15u32, "ceil(length / 15)"),
+        AoeShapeArg::Cube => (10u32, "ceil(side / 10)"),
+        AoeShapeArg::Cylinder => (10u32, "ceil(radius / 10)"),
+        AoeShapeArg::Sphere => (10u32, "ceil(radius / 10)"),
+        AoeShapeArg::Line => (20u32, "ceil(length / 20)"),
+    };
+    let base_targets = size.div_ceil(divisor).max(1);
+    let estimated_targets = match density {
+        AoeDensityArg::Normal => base_targets,
+        AoeDensityArg::Clustered => base_targets + (base_targets / 2).max(1),
+        AoeDensityArg::Spread => base_targets.saturating_sub(1).max(1),
+    };
+    Ok(AoeEstimate {
+        shape: shape.as_str(),
+        size_ft,
+        density: density.as_str(),
+        base_targets,
+        estimated_targets,
+        formula,
+        source: "WebDND geometric ToTM heuristic",
+    })
+}
+
+pub(super) fn run_aoe(
+    json: bool,
+    shape: AoeShapeArg,
+    size_ft: i32,
+    density: AoeDensityArg,
+) -> Result<()> {
+    let est = estimate_aoe(shape, size_ft, density)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&est).context("failed to serialize AoE estimate")?
+        );
+    } else {
+        println!(
+            "ToTM AoE estimate ({} {} ft, density {}): {} target(s) (base {}, formula {}; {})",
+            est.shape,
+            est.size_ft,
+            est.density,
+            est.estimated_targets,
+            est.base_targets,
+            est.formula,
+            est.source
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_balance(
+    sources: &ContentSources,
+    rules_override: Option<&str>,
+    seed: Option<u64>,
+    json: bool,
+    foes: Vec<String>,
+    party: Option<String>,
+    from_party_state: bool,
+    runs: u32,
+    max_rounds: u32,
+    target_tier: Option<String>,
+    distance: i32,
+    light: String,
+    in_lair: bool,
+    ai_strategy: AiStrategy,
+    threads: Option<usize>,
+) -> Result<()> {
+    let registry = load_content_with_ruleset(sources, rules_override)?;
+    let party_ids = resolve_party(sources, party)?;
+    let party_state = if from_party_state {
+        let ps_path = party_state_path(sources).ok_or_else(|| {
+            anyhow!(
+                "--from-party-state requested, but no `party-state.yaml` was found for this campaign/save"
+            )
+        })?;
+        Some(crate::party::PartyState::load(&ps_path)?)
+    } else {
+        None
+    };
+
+    let request = crate::balance::BalanceRequest {
+        foes,
+        party: party_ids,
+        party_state,
+        runs,
+        max_rounds,
+        target_tier,
+        distance,
+        light,
+        in_lair,
+        ai_strategy,
+        threads,
+        seed,
+    };
+    let report = crate::balance::evaluate_balance(&registry, &request)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).context("failed to serialize balance report")?
+        );
+    } else {
+        println!("{}", crate::balance::format_balance_report(&report));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct EncounterOptionOverrides {
+    pub flanking: Option<bool>,
+    pub massive_damage: Option<bool>,
+    pub morale: Option<bool>,
+    pub spell_points: Option<bool>,
+    pub encumbrance: Option<bool>,
+    pub options_from: Option<PathBuf>,
+}
+
+fn resolve_options_sidecar(
+    sources: &ContentSources,
+    save: Option<&Path>,
+    explicit: Option<&Path>,
+) -> Result<Option<crate::state::CombatOptionsSidecar>> {
+    if let Some(path) = explicit {
+        if !path.is_file() {
+            bail!("--options-from path does not exist: {}", path.display());
+        }
+        return crate::state::CombatOptionsSidecar::load(path);
+    }
+    if let Some(state_dir) = manifest_state_dir(sources) {
+        let candidate = state_dir.join(crate::state::COMBAT_OPTIONS_FILE);
+        if candidate.is_file() {
+            return crate::state::CombatOptionsSidecar::load(&candidate);
+        }
+    }
+    if let Some(save_dir) = save {
+        let candidate = save_dir
+            .join("combat")
+            .join(crate::state::COMBAT_OPTIONS_FILE);
+        if candidate.is_file() {
+            return crate::state::CombatOptionsSidecar::load(&candidate);
+        }
+    }
+    Ok(None)
+}
+
+fn merge_encounter_options(
+    sidecar: Option<&crate::state::CombatOptionsSidecar>,
+    overrides: &EncounterOptionOverrides,
+) -> crate::state::EncounterOptions {
+    let base = sidecar.map(|s| s.optional_rules).unwrap_or_default();
+    crate::state::EncounterOptions {
+        flanking: overrides.flanking.unwrap_or(base.flanking),
+        massive_damage: overrides.massive_damage.unwrap_or(base.massive_damage),
+        morale: overrides.morale.unwrap_or(base.morale),
+        spell_points: overrides.spell_points.unwrap_or(base.spell_points),
+        encumbrance: overrides.encumbrance.unwrap_or(base.encumbrance),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn quick_state(
     sources: &ContentSources,
+    ruleset: Option<&str>,
+    save: Option<&Path>,
     requested: Option<&Path>,
     foes: &[String],
     party: Option<String>,
     distance: i32,
     light: &str,
+    mode: Option<QuickModeArg>,
+    in_lair: bool,
+    option_overrides: EncounterOptionOverrides,
 ) -> Result<()> {
-    let yaml = quick_yaml(foes, distance, light)?;
+    let sidecar = resolve_options_sidecar(sources, save, option_overrides.options_from.as_deref())?;
+    let effective_mode = match mode {
+        Some(explicit) => explicit,
+        None => {
+            let state_name = requested
+                .and_then(|p| p.file_stem())
+                .and_then(|s| s.to_str())
+                .map(|s| s.strip_suffix(".state").unwrap_or(s));
+            let hardness = sidecar
+                .as_ref()
+                .map(|s| s.effective_hardness(None, state_name))
+                .unwrap_or("tactical");
+            if hardness.eq_ignore_ascii_case("narrative") {
+                QuickModeArg::Totm
+            } else {
+                QuickModeArg::Grid
+            }
+        }
+    };
+    let yaml = quick_yaml_with_mode(foes, distance, light, effective_mode)?;
     let dir = std::env::temp_dir().join(format!("combat-sim-quick-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let file = dir.join("quick.yaml");
     crate::fsutil::atomic_write(&file, yaml.as_bytes())?;
     let mut sources = sources.clone();
     sources.adventures.push(file);
-    let result = new_state(&sources, requested, "quick".into(), party, None, Vec::new());
+    let result = new_state(
+        &sources,
+        ruleset,
+        save,
+        requested,
+        "quick".into(),
+        party,
+        None,
+        Vec::new(),
+        in_lair,
+        option_overrides,
+    );
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn new_state(
     sources: &ContentSources,
+    ruleset: Option<&str>,
+    save: Option<&Path>,
     requested: Option<&Path>,
     encounter: String,
     party: Option<String>,
     party_zone: Option<String>,
     add: Vec<String>,
+    in_lair: bool,
+    option_overrides: EncounterOptionOverrides,
 ) -> Result<()> {
-    let content = load_content(sources)?;
+    let sidecar = resolve_options_sidecar(sources, save, option_overrides.options_from.as_deref())?;
+    let encounter_options = merge_encounter_options(sidecar.as_ref(), &option_overrides);
+    let content = load_content_with_ruleset(sources, ruleset)?;
     let party = resolve_party(sources, party).unwrap_or_else(|error| {
         eprintln!("warning: {error}");
         Vec::new()
@@ -91,8 +361,13 @@ pub(super) fn new_state(
         party,
         party_zone,
         adds,
+        in_lair,
     };
     let mut state = EncounterState::from_encounter(content, &options)?;
+    state.encounter_options = encounter_options;
+    if let Some(desc) = state.encounter_options.describe_enabled() {
+        state.log.push(format!("Optional rules active: {desc}"));
+    }
     let state_dir = manifest_state_dir(sources);
     let path = resolve_state_path(requested, state_dir.as_deref());
     // Party state is used only for encounters saved in the save's state_dir,
@@ -178,6 +453,7 @@ pub(super) struct SimCombatantSummary {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_simulate(
     sources: &ContentSources,
+    ruleset: Option<&str>,
     state_name: Option<&Path>,
     seed: Option<u64>,
     json: bool,
@@ -189,6 +465,8 @@ pub(super) fn run_simulate(
     runs: u32,
     max_rounds: u32,
     threads: Option<usize>,
+    in_lair: bool,
+    ai_strategy: AiStrategy,
 ) -> Result<()> {
     if runs == 0 {
         return Err(anyhow!("--runs must be at least 1"));
@@ -197,13 +475,14 @@ pub(super) fn run_simulate(
         return Err(anyhow!("--max-rounds must be at least 1"));
     }
     let state = if let Some(encounter) = encounter {
-        let content = load_content(sources)?;
+        let content = load_content_with_ruleset(sources, ruleset)?;
         let party = resolve_party(sources, party)?;
         let options = NewEncounter {
             encounter,
             party,
             party_zone: None,
             adds: Vec::new(),
+            in_lair,
         };
         EncounterState::from_encounter_shared(Arc::new(content), &options)?
     } else if let Some(name) = from_state {
@@ -233,7 +512,7 @@ pub(super) fn run_simulate(
             sides.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
-    let ai = Ai::prepare(&state);
+    let ai = Ai::prepare_with(&state, ai_strategy);
     let replacements = if player {
         mask.replacements(&state)
     } else {
@@ -413,4 +692,98 @@ pub(super) fn run_simulate(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_yaml_supports_grid_and_totm_modes() {
+        let grid =
+            quick_yaml_with_mode(&["goblin:2".into()], 30, "bright", QuickModeArg::Grid).unwrap();
+        assert!(grid.contains("mode: grid"));
+        assert!(grid.contains("party_zone: near"));
+        assert!(grid.contains("zone: far"));
+
+        let totm_near = quick_yaml_with_mode(
+            &["goblin:2".into(), "orc@engaged".into()],
+            30,
+            "dim",
+            QuickModeArg::Totm,
+        )
+        .unwrap();
+        assert!(totm_near.contains("mode: zones"));
+        assert!(totm_near.contains("party_zone: engaged"));
+        assert!(totm_near.contains("id: engaged"));
+        assert!(totm_near.contains("id: near"));
+        assert!(totm_near.contains("id: far"));
+        assert!(totm_near.contains("{creature: goblin, count: 2, zone: near}"));
+        assert!(totm_near.contains("{creature: orc, count: 1, zone: engaged}"));
+
+        let totm_far =
+            quick_yaml_with_mode(&["archer".into()], 60, "bright", QuickModeArg::Totm).unwrap();
+        assert!(totm_far.contains("{creature: archer, count: 1, zone: far}"));
+
+        let totm_close =
+            quick_yaml_with_mode(&["wolf".into()], 5, "bright", QuickModeArg::Totm).unwrap();
+        assert!(totm_close.contains("{creature: wolf, count: 1, zone: engaged}"));
+
+        assert!(
+            quick_yaml_with_mode(&["goblin@invalid".into()], 30, "bright", QuickModeArg::Totm)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn estimate_aoe_geometric_heuristic_and_densities() {
+        // 30-ft cone: ceil(30/15) = 2
+        let cone = estimate_aoe(AoeShapeArg::Cone, 30, AoeDensityArg::Normal).unwrap();
+        assert_eq!(cone.base_targets, 2);
+        assert_eq!(cone.estimated_targets, 2);
+        assert_eq!(cone.source, "WebDND geometric ToTM heuristic");
+
+        // 20-ft radius sphere: ceil(20/10) = 2
+        let sphere = estimate_aoe(AoeShapeArg::Sphere, 20, AoeDensityArg::Normal).unwrap();
+        assert_eq!(sphere.base_targets, 2);
+        assert_eq!(sphere.estimated_targets, 2);
+
+        // Clustered sphere: 2 + max(1, 2/2) = 3
+        let clustered = estimate_aoe(AoeShapeArg::Sphere, 20, AoeDensityArg::Clustered).unwrap();
+        assert_eq!(clustered.estimated_targets, 3);
+
+        // Spread sphere: 2 - 1 = 1
+        let spread = estimate_aoe(AoeShapeArg::Sphere, 20, AoeDensityArg::Spread).unwrap();
+        assert_eq!(spread.estimated_targets, 1);
+
+        // 100-ft line: ceil(100/20) = 5
+        let line = estimate_aoe(AoeShapeArg::Line, 100, AoeDensityArg::Normal).unwrap();
+        assert_eq!(line.base_targets, 5);
+
+        // 20-ft cube / cylinder: ceil(20/10) = 2
+        assert_eq!(
+            estimate_aoe(AoeShapeArg::Cube, 20, AoeDensityArg::Normal)
+                .unwrap()
+                .base_targets,
+            2
+        );
+        assert_eq!(
+            estimate_aoe(AoeShapeArg::Cylinder, 20, AoeDensityArg::Normal)
+                .unwrap()
+                .base_targets,
+            2
+        );
+
+        // Spread never drops below 1.
+        assert_eq!(
+            estimate_aoe(AoeShapeArg::Line, 20, AoeDensityArg::Spread)
+                .unwrap()
+                .estimated_targets,
+            1
+        );
+
+        // Non-positive size fails closed.
+        assert!(estimate_aoe(AoeShapeArg::Sphere, 0, AoeDensityArg::Normal).is_err());
+        assert!(estimate_aoe(AoeShapeArg::Cone, -10, AoeDensityArg::Normal).is_err());
+    }
 }

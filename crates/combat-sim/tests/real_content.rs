@@ -9,10 +9,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use combat_sim::ai::Ai;
-use combat_sim::content::schema::{Ability, AbilityName, AreaSpec, Creature, Direction, Effect};
+use combat_sim::content::schema::{
+    Ability, AbilityName, Activation, AreaSpec, Creature, Direction, Effect, TargetType,
+};
 use combat_sim::content::{self, ContentSources, ItemKind};
 use combat_sim::dice;
-use combat_sim::engine::NullSink;
+use combat_sim::dice::DiceRng;
+use combat_sim::engine::{self, NullSink, UnarmedOptions};
 use combat_sim::sim;
 use combat_sim::space::AreaShape;
 use combat_sim::state::{EncounterState, NewEncounter};
@@ -46,6 +49,20 @@ fn pack_burrow(notes: &str) -> i32 {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|feet| feet.parse().ok())
         .unwrap_or(0)
+}
+
+fn pack_cr(notes: &str) -> Option<String> {
+    let rest = notes.split("CR ").nth(1)?;
+    let token = rest
+        .split(|c: char| !(c.is_ascii_digit() || c == '/'))
+        .next()?;
+    Creature::is_valid_cr(token).then(|| token.to_string())
+}
+
+fn pack_xp(notes: &str) -> Option<u32> {
+    let rest = notes.split("(XP ").nth(1)?;
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok()
 }
 
 fn load_ruleset(manifest: &str) -> content::ContentRegistry {
@@ -157,10 +174,15 @@ fn srd_area_shapes_cover_the_frozen_shape_set() {
     let moonbeam = area(&y2014, "moonbeam");
     assert_eq!(moonbeam.shape, Some(AreaShape::Cylinder));
     assert_eq!(moonbeam.radius, 5);
+    assert_eq!(moonbeam.width_ft, Some(40));
     let lightning = area(&y2014, "lightning-bolt");
     assert_eq!(lightning.shape, Some(AreaShape::Line));
     assert_eq!(lightning.radius, 100);
     assert_eq!(lightning.width_ft, Some(5));
+    let spike_growth = area(&y2014, "spike-growth");
+    assert_eq!(spike_growth.shape, Some(AreaShape::Sphere));
+    assert_eq!(spike_growth.radius, 20);
+    assert_eq!(spike_growth.width_ft, None);
 
     let y2024 = load_ruleset(RULES_2024);
     let shapes: HashSet<AreaShape> = y2024
@@ -181,6 +203,11 @@ fn srd_area_shapes_cover_the_frozen_shape_set() {
     let emanation = area(&y2024, "spirit-guardians");
     assert_eq!(emanation.shape, Some(AreaShape::Emanation));
     assert_eq!(emanation.radius, 15);
+    assert_eq!(emanation.width_ft, None);
+    let spike_growth = area(&y2024, "spike-growth");
+    assert_eq!(spike_growth.shape, Some(AreaShape::Sphere));
+    assert_eq!(spike_growth.radius, 20);
+    assert_eq!(spike_growth.width_ft, None);
 }
 
 #[test]
@@ -211,6 +238,12 @@ fn srd_2024_spatial_monster_overlay_matches_the_pack() {
         speed.hover = hover;
         speed.burrow = burrow;
         expected.speed = Some(speed);
+        // C3 backfills read-only `cr` and `xp` metadata onto SRD creatures at
+        // load time without modifying the on-disk `.pack.json` hashes.
+        expected.cr = pack_cr(notes);
+        expected.xp = pack_xp(notes);
+        assert!(expected.cr.is_some(), "pack notes for `{id}` missing CR");
+        assert!(expected.xp.is_some(), "pack notes for `{id}` missing XP");
         assert_eq!(actual, &expected, "overlay mismatch for `{id}`");
         checked += 1;
     }
@@ -253,7 +286,7 @@ fn srd_2024_area_overlays_match_the_pack() {
             AreaSpec {
                 radius: 5,
                 shape: Some(AreaShape::Cylinder),
-                width_ft: None,
+                width_ft: Some(40),
             },
         ),
         (
@@ -324,23 +357,186 @@ fn srd_2024_area_overlays_match_the_pack() {
             // The concentration spells additionally recorded their
             // persistent-area upcast limitation in `todo`; assert it, then
             // normalize both sides.
+            // B2b-1: Moonbeam is now a structured point-centred persistent
+            // area. Assert the new shape first, then normalize the fields that
+            // intentionally diverge from the pack's manual note.
             "moonbeam" => {
+                const MANUAL: &str = "A creature that is shape-shifted reverts to its true form if it fails the save; the DM settles that clause.";
                 assert_eq!(
-                    actual.todo,
-                    ["Persistent area: initial and recurring CON saves are manual; upcast (+1d10 per slot above 2) has no structured main effect, so no dice table (higher slots keep base effects)"],
-                    "moonbeam todo"
+                    actual.area,
+                    Some(AreaSpec {
+                        radius: 5,
+                        shape: Some(AreaShape::Cylinder),
+                        width_ft: Some(40),
+                    }),
+                    "moonbeam area"
                 );
-                actual.todo.clear();
-                expected.todo.clear();
+                assert_eq!(
+                    actual.target.as_ref().map(|target| target.target_type),
+                    Some(TargetType::Zone),
+                    "moonbeam must be a point-centred area"
+                );
+                let duration = actual.duration.as_ref().expect("moonbeam duration");
+                assert_eq!(duration.minutes, Some(1));
+                assert_eq!(duration.rounds, None);
+                assert_eq!(duration.until, None);
+                assert_eq!(duration.permanent, None);
+                assert_eq!(duration.ends_on, [], "moonbeam duration ends_on");
+                assert!(actual.effects.is_empty(), "moonbeam effects");
+                let zone = actual.zone.as_ref().expect("moonbeam zone");
+                assert_eq!(
+                    zone.area,
+                    AreaSpec {
+                        radius: 5,
+                        shape: Some(AreaShape::Cylinder),
+                        width_ft: Some(40),
+                    },
+                    "moonbeam zone area"
+                );
+                assert!(!zone.follow_caster, "moonbeam zone follow_caster");
+                assert!(zone.tags.is_empty(), "moonbeam zone tags");
+                assert!(zone.side.is_none(), "moonbeam zone side");
+                assert!(zone.height_ft.is_none(), "moonbeam zone height_ft");
+                assert!(!zone.ring, "moonbeam zone ring");
+                assert!(zone.enter_on_moved_into, "moonbeam enter_on_moved_into");
+                let movement = zone.movement.as_ref().expect("moonbeam zone move");
+                assert_eq!(movement.activation, Activation::Action);
+                assert_eq!(movement.max_ft, 60);
+                let triggers = &zone.triggers;
+                for (label, list) in [
+                    ("on_appear", &triggers.on_appear),
+                    ("on_enter", &triggers.on_enter),
+                    ("on_turn_end", &triggers.on_turn_end),
+                ] {
+                    let [Effect::Save(save)] = list.as_slice() else {
+                        panic!("moonbeam {label} must be one structured save");
+                    };
+                    assert_eq!(save.ability, AbilityName::Con, "moonbeam {label} ability");
+                    assert_eq!(save.dc.as_text(), "{spell_dc}", "moonbeam {label} dc");
+                    assert!(save.half, "moonbeam {label} half");
+                    let [Effect::Damage(damage)] = save.on_fail.as_slice() else {
+                        panic!("moonbeam {label} on_fail must be damage");
+                    };
+                    assert_eq!(damage.dice.as_text(), "2d10", "moonbeam {label} dice");
+                    assert_eq!(damage.damage_type.as_str(), "radiant");
+                }
+                assert!(triggers.on_turn_start.is_empty());
+                assert!(triggers.on_leave.is_empty());
+                assert!(triggers.on_move.is_none());
+                assert!(actual.todo.is_empty(), "moonbeam todo");
+                assert_eq!(actual.manual.as_deref(), Some(MANUAL), "moonbeam manual");
+                actual.target = None;
+                expected.target = None;
+                actual.duration = None;
+                expected.duration = None;
+                actual.effects.clear();
+                expected.effects.clear();
+                actual.zone = None;
+                expected.zone = None;
+                actual.manual = None;
+                expected.manual = None;
             }
+            // B2b-2: Spirit Guardians is now a structured 15 ft self-centred
+            // persistent area. Assert the new shape first, then normalize the
+            // fields that intentionally diverge from the pack's manual note.
             "spirit-guardians" => {
+                const MANUAL: &str = "If the caster is evil, the damage is necrotic instead of radiant; the DM settles that clause.";
                 assert_eq!(
-                    actual.todo,
-                    ["Persistent area: recurring WIS saves are manual; upcast (+1d8 per slot above 3) has no structured main effect, so no dice table (higher slots keep base effects)"],
-                    "spirit-guardians todo"
+                    actual.area,
+                    Some(AreaSpec {
+                        radius: 15,
+                        shape: Some(AreaShape::Emanation),
+                        width_ft: None,
+                    }),
+                    "spirit-guardians area"
                 );
-                actual.todo.clear();
-                expected.todo.clear();
+                assert_eq!(
+                    actual.target.as_ref().map(|target| target.target_type),
+                    Some(TargetType::SelfTarget),
+                    "spirit-guardians is self-centred"
+                );
+                let duration = actual.duration.as_ref().expect("spirit-guardians duration");
+                assert_eq!(duration.minutes, Some(10));
+                assert_eq!(duration.rounds, None);
+                assert_eq!(duration.until, None);
+                assert_eq!(duration.permanent, None);
+                assert_eq!(duration.ends_on, [], "spirit-guardians duration ends_on");
+                assert!(actual.effects.is_empty(), "spirit-guardians effects");
+                let zone = actual.zone.as_ref().expect("spirit-guardians zone");
+                assert_eq!(
+                    zone.area,
+                    AreaSpec {
+                        radius: 15,
+                        shape: Some(AreaShape::Emanation),
+                        width_ft: None,
+                    },
+                    "spirit-guardians zone area"
+                );
+                assert!(zone.follow_caster, "spirit-guardians zone follow_caster");
+                assert_eq!(
+                    zone.tags,
+                    [combat_sim::content::schema::ZoneTag::SpeedHalved],
+                    "spirit-guardians zone tags"
+                );
+                assert!(zone.side.is_none(), "spirit-guardians zone side");
+                assert!(zone.height_ft.is_none(), "spirit-guardians zone height_ft");
+                assert!(!zone.ring, "spirit-guardians zone ring");
+                assert!(
+                    zone.enter_on_moved_into,
+                    "spirit-guardians enter_on_moved_into"
+                );
+                assert!(zone.movement.is_none(), "spirit-guardians has no zone move");
+                let triggers = &zone.triggers;
+                for (label, list) in [
+                    ("on_enter", &triggers.on_enter),
+                    ("on_turn_end", &triggers.on_turn_end),
+                ] {
+                    let [Effect::Save(save)] = list.as_slice() else {
+                        panic!("spirit-guardians {label} must be one structured save");
+                    };
+                    assert_eq!(
+                        save.ability,
+                        AbilityName::Wis,
+                        "spirit-guardians {label} ability"
+                    );
+                    assert_eq!(
+                        save.dc.as_text(),
+                        "{spell_dc}",
+                        "spirit-guardians {label} dc"
+                    );
+                    assert!(save.half, "spirit-guardians {label} half");
+                    let [Effect::Damage(damage)] = save.on_fail.as_slice() else {
+                        panic!("spirit-guardians {label} on_fail must be damage");
+                    };
+                    assert_eq!(
+                        damage.dice.as_text(),
+                        "3d8",
+                        "spirit-guardians {label} dice"
+                    );
+                    assert_eq!(damage.damage_type.as_str(), "radiant");
+                }
+                assert!(triggers.on_appear.is_empty());
+                assert!(triggers.on_turn_start.is_empty());
+                assert!(triggers.on_leave.is_empty());
+                assert!(triggers.on_move.is_none());
+                assert!(actual.todo.is_empty(), "spirit-guardians todo");
+                assert_eq!(
+                    actual.manual.as_deref(),
+                    Some(MANUAL),
+                    "spirit-guardians manual"
+                );
+                actual.area = None;
+                expected.area = None;
+                actual.target = None;
+                expected.target = None;
+                actual.duration = None;
+                expected.duration = None;
+                actual.effects.clear();
+                expected.effects.clear();
+                actual.zone = None;
+                expected.zone = None;
+                actual.manual = None;
+                expected.manual = None;
             }
             _ => unreachable!("unexpected overlay spell `{id}`"),
         }
@@ -350,6 +546,21 @@ fn srd_2024_area_overlays_match_the_pack() {
         ) {
             actual.effects.clear();
             expected.effects.clear();
+        }
+
+        // Anchored areas are centred on a point within range in the SRD text,
+        // not on the caster: the hand-written overlay narrows `target` to a
+        // zone. Assert that and normalize the pack baseline.
+        if matches!(
+            id,
+            "fireball" | "web" | "faerie-fire" | "shatter" | "acid-splash"
+        ) {
+            assert_eq!(
+                actual.target.as_ref().map(|target| target.target_type),
+                Some(TargetType::Zone),
+                "`{id}` must be a point-centred area"
+            );
+            expected.target = actual.target.clone();
         }
 
         // #373 gives every SRD pack spell a read-only `spell_catalog`; the
@@ -518,6 +729,7 @@ fn real_campaign_loads_checks_and_simulates_once() {
             party: PARTY.iter().map(ToString::to_string).collect(),
             party_zone: None,
             adds: Vec::new(),
+            in_lair: false,
         };
         let state = EncounterState::from_encounter_shared(content.clone(), &options)
             .unwrap_or_else(|error| panic!("failed to build `{encounter}`: {error:#}"));
@@ -525,5 +737,92 @@ fn real_campaign_loads_checks_and_simulates_once() {
         let mut rng = dice::seeded_rng(20261019);
         sim::play(state, &ai, &mut rng, 100, &mut NullSink)
             .unwrap_or_else(|error| panic!("simulation of `{encounter}` failed: {error:#}"));
+    }
+}
+
+/// One scripted attack roll; any further roll means a damage die was consumed.
+struct OneRollRng {
+    value: u32,
+    rolls: usize,
+}
+
+impl OneRollRng {
+    fn new(value: u32) -> Self {
+        Self { value, rolls: 0 }
+    }
+}
+
+impl DiceRng for OneRollRng {
+    fn roll_die(&mut self, sides: u32) -> u32 {
+        assert_eq!(
+            self.rolls, 0,
+            "an unarmed strike of 1 + STR must not roll a damage die"
+        );
+        self.rolls += 1;
+        assert!(
+            self.value <= sides,
+            "scripted value {} does not fit on d{sides}",
+            self.value
+        );
+        self.value
+    }
+}
+
+/// Guards the committed SRD data: SRD 5.1 and SRD 5.2.1 both say an unarmed
+/// strike deals `1 + Strength modifier`, so a hit rolls only the attack d20.
+#[test]
+fn srd_unarmed_strike_is_one_plus_strength_in_both_editions() {
+    const SCENE_LIB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/srd-unarmed");
+    for (edition, manifest) in [("2014", RULES_2014), ("2024", RULES_2024)] {
+        let registry = load_ruleset(manifest);
+        let damage = registry
+            .rules
+            .combat_actions
+            .as_ref()
+            .and_then(|actions| actions.unarmed_strike.as_ref())
+            .and_then(|rule| rule.damage.as_ref())
+            .unwrap_or_else(|| panic!("{edition} merged rules lost unarmed strike damage"))
+            .as_text();
+        assert_eq!(damage, "1+{str}", "{edition} merged unarmed damage");
+
+        let sources = ContentSources {
+            campaign: Some(manifest.into()),
+            libraries: vec![SCENE_LIB.into()],
+            ..ContentSources::default()
+        };
+        let content = Arc::new(
+            sources
+                .load()
+                .expect("SRD content plus the unarmed regression scene should load"),
+        );
+        let mut state = EncounterState::from_encounter_shared(
+            content,
+            &NewEncounter {
+                encounter: "srd-unarmed-duel".to_string(),
+                party: vec!["guard".to_string()],
+                party_zone: None,
+                adds: Vec::new(),
+                in_lair: false,
+            },
+        )
+        .expect("the SRD unarmed duel should build");
+        let mimic = state.find_index("Mimic").expect("mimic present");
+        let before = state.combatants[mimic].hp;
+        let mut log = Vec::new();
+        engine::attack_unarmed(
+            &mut state,
+            "Guard",
+            "Mimic",
+            &UnarmedOptions::default(),
+            &mut OneRollRng::new(15),
+            &mut log,
+        )
+        .expect("the unarmed strike should resolve");
+        // Guard STR 13 is +1, so a hit deals exactly 1 + 1 = 2.
+        assert_eq!(before - state.combatants[mimic].hp, 2, "{edition}: {log:?}");
+        assert!(
+            log.iter().any(|line| line.contains("2 bludgeoning (2)")),
+            "{edition}: {log:?}"
+        );
     }
 }

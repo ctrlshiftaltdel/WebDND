@@ -3,8 +3,10 @@
 > 状态：T1 已实现——`Ability` 的可选 `spell` 元数据块、SRD 导入填充与 `content check` 规则。
 > T4（TASK-0126）已实现施法结算，见本文 §7：`cast`/`use` 的 `--slot` 扣槽与升环骰表、戏法成长、契约槽/Mystic Arcanum、材料声明与分钟/小时拒绝。
 > T5（TASK-0127）已补数据与文档：手写 `spells.yaml` 的 17（2014）/18（2024）个法术带完整 `spell` 元数据与结构化效果，玩家/DM 文档见 `LetsPlay/docs/spellcasting.md`；tracked SRD pack 整体仍未重新生成（见 §3）。
+> 2026-12-05（Batch 1）：两版手写 `spells.yaml` 进一步扩充至 51（2014）/ 54（2024）个 L0–3 法术（含两版 Counterspell 与高频战斗法术，并在 `2014/srd/srd-spells.yaml` 移除被覆盖的同名条目）。
 > TASK-0170（#335）在两版随包 SRD 包里各补了 Counterspell、Dispel Magic 两个样本的只读 `spell_catalog` 元数据（见 §3.1），不接入自动反制/解除结算，也不改变原有扣槽路径。
 > 设计权威是 `docs/SPELLCASTING.md` §2 与 §5（本文是其操作说明，不另立规则）。
+> **当前状态提示（2026-12-18）**：`#373` 已为两版 tracked SRD pack 的全部法术（319 / 339 条）补齐只读 `spell_catalog`，且 Batch 1–3 与 Wave B6–B15 已将结构化法术扩充至 138（2014）/ 139（2024）个；下文 §3 / §3.1 / §5 中“仅有 2 条样本”的描述仅保留为 T1–T5 / TASK-0170 历史快照，最新边界见 `docs/SPELLCASTING.md` 与 `LetsPlay/docs/spellcasting.md`。
 
 ## 1. 模型：`Ability` + 可选 `spell` / `spell_catalog` 块
 
@@ -149,18 +151,16 @@ tag 是旧兼容层，不承担语义，所以不一致只给 warning；字段�
 
 组件声明日志行（施放成功后出现）：`MATERIAL DECLARED: <文本>`、`MATERIAL CONSUMED: <文本>`、`COMPONENTS IGNORED: `<法术>` ...`、`UPCAST NOT MODELED: ...`。`use` 命令与 `cast` 接受同一组新参数（`--material`、`--ignore-components`），因为两者共用执行器。
 
-## 8. Counterspell 自动结算契约（2026-12-04 冻结，未实现）
+## 8. Counterspell 自动结算（CS-1..CS-4 已交付）
 
-> 设计权威是 [`docs/SPELLCASTING.md` §9](../../../docs/SPELLCASTING.md)。本节是引擎侧的操作说明：**本仓库当前没有该能力的任何实现**，两版 `cast counterspell` 仍走 §3.1 的 `spell_catalog` + 既有 `--confirm-manual` 人工确认路径。
+> 设计权威是 [`docs/SPELLCASTING.md` §9](../../../docs/SPELLCASTING.md)（`DEC-A..G` 均已按推荐方案 A 落定并实现）。
 
-### 8.1 当前行为（逐字节不变）
+### 8.1 运行时状态
 
 | 版本 | 运行时条目来源 | `spell` | `spell_catalog` | 结算 |
 |------|----------------|---------|-----------------|------|
-| 2014 | `2014/srd/srd-spells.yaml` 手写覆盖层（`id: counterspell`，只有 `note` + `manual`） | 空 | 空（被覆盖层遮蔽；pack-only 库才可见） | 人工确认，反制结果由 DM 裁定 |
-| 2024 | `2024/srd/srd-5.2.1-spells.pack.json`（无手写覆盖） | 空 | 有（只读） | 人工确认，反制结果由 DM 裁定 |
-
-两侧都没有 `triggers`，`ai.role: none`，`content check` 对它们只按旧数据给 `spell` tag 的 legacy warning。**本契约不改这一状态**：没有新增 `spell` 块、没有新效果、没有新的 `content check` 规则、没有日志行。
+| 2014 | `2014/spells.yaml` 手写覆盖层（`id: counterspell`，`on_spell_cast` + `interrupt_spell`） | 有 | 空 | 自动结算（≤3 环或 ≤ 反制槽自动成功，否则施法属性检定 DC 10+环级；不退目标槽） |
+| 2024 | `2024/spells.yaml` 手写覆盖层（`id: counterspell`，`source_has_any_component` + `interrupt_spell`） | 有 | 空 | 自动结算（须目标含 V/S/M 成分；目标 CON 豁免 DC `{spell_dc}`；失败则退目标槽并清除同回合用槽标记） |
 
 ### 8.2 契约要求引擎新增的三样东西
 
