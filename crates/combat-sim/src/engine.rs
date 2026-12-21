@@ -53,6 +53,15 @@ pub trait LogSink {
             self.emit(&format!("{args}"));
         }
     }
+
+    /// Record structured post-mitigation damage settlement before HP clamping.
+    #[doc(hidden)]
+    fn record_damage(&mut self, _target: &str, _source: &str, _total: i32, _absorbed: i32) {}
+
+    /// Record structured healing settlement (raw rolled/modified heal and
+    /// actual HP regained after max-HP clamping).
+    #[doc(hidden)]
+    fn record_heal(&mut self, _target: &str, _source: &str, _raw: i32, _actual: i32) {}
 }
 
 impl LogSink for Vec<String> {
@@ -337,20 +346,22 @@ mod zones;
 mod zones_end;
 
 pub use abilities::*;
-// Shared with `crate::ai`: the planner must classify self-origin areas the
-// same way the engine does, without a second copy of the predicate.
-pub(crate) use abilities::is_self_source_area;
+// Shared with `crate::ai` and `crate::projection`.
+pub(crate) use abilities::{can_afford_ability, is_self_source_area};
 pub use actions::*;
 pub use attack::*;
-pub(crate) use attack::{is_spell_attack, simple_attack_forecast_with_ability};
+pub(crate) use attack::{
+    can_spend_action_with_tags, is_spell_attack, remaining_attack_slots,
+    simple_attack_forecast_with_ability,
+};
 pub use concentration::*;
 pub use conditions::*;
 pub use damage::*;
 use effects::*;
 pub use flight::*;
 pub use forms_env::*;
-pub(crate) use helpers::ability_name_from_attack_kind;
 pub use helpers::*;
+pub(crate) use helpers::{ability_name_from_attack_kind, is_incapacitated};
 pub use map::*;
 use modifiers::*;
 pub use movement::*;
@@ -376,6 +387,9 @@ pub use zones::{
     apply_escape_zone, apply_move_zone, plan_escape_zone, plan_move_zone, remove_zone,
     remove_zone_with_rng, zone_status, zone_status_line, EscapePlan, MovePlan, ZoneStatus,
 };
-/// Shared with `crate::ai`: the planner's tie-break counts harmful zones with
-/// the same membership rule as the engine (DEC-B2-19).
-pub(crate) use zones::{spell_blocked_by_barrier, teleport_blocked_cells, zone_threat_at};
+/// Shared with `crate::ai` and `crate::projection`: the planner and player
+/// projection classify active zones with the same membership rule as the
+/// engine (DEC-B2-19).
+pub(crate) use zones::{
+    position_in_zone_with_origin, spell_blocked_by_barrier, teleport_blocked_cells, zone_threat_at,
+};

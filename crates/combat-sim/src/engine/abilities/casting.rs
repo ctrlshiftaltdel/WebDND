@@ -17,6 +17,163 @@ pub(in crate::engine) fn cost_arcanum_level(resource: &str) -> Option<i32> {
     resource.strip_prefix("arcanum-")?.parse().ok()
 }
 
+/// Returns whether `actor` currently has legal resources (including upcast
+/// spell slots or DMG spell points when enabled) to pay for `resolved`.
+pub(crate) fn can_afford_ability(
+    state: &EncounterState,
+    actor: usize,
+    resolved: &ResolvedAbility,
+    entry: &AbilityEntry,
+) -> bool {
+    let ability = &resolved.ability;
+    let c = &state.combatants[actor];
+    let cost = entry.cost().or(ability.cost.as_ref());
+
+    if let Some(spell) = &ability.spell {
+        if matches!(
+            spell.casting_time.unit,
+            CastingUnit::Minute | CastingUnit::Hour
+        ) {
+            return false;
+        }
+        let base_level = i32::from(spell.level);
+        let cost_slot = cost.and_then(|c| cost_slot_level(&c.resource));
+        let cost_arcanum = cost.and_then(|c| cost_arcanum_level(&c.resource));
+        let pact_level = cost_slot.filter(|lvl| *lvl != base_level);
+
+        if base_level > 0
+            && pact_level.is_none()
+            && cost_arcanum.is_none()
+            && (cost_slot.is_some() || cost.is_none())
+        {
+            let amount = cost.map_or(1, |c| c.amount.max(1));
+            let use_spell_points =
+                state.encounter_options.spell_points && c.resources.contains_key("spell-points");
+            let mut any_legal_slot = false;
+            for lvl in base_level..=9 {
+                let upcast_allowed = lvl == base_level
+                    || spell.upcast.as_ref().is_none_or(|spec| {
+                        spec.dice_unchanged
+                            || u8::try_from(lvl)
+                                .ok()
+                                .is_some_and(|u| spec.dice_by_level.contains_key(&u))
+                    });
+                if !upcast_allowed {
+                    continue;
+                }
+                let (effective_cost, high_ok) = if use_spell_points {
+                    let Some(pts) = spell_points_cost_for_level(state, lvl) else {
+                        continue;
+                    };
+                    let eff = AbilityCost {
+                        resource: "spell-points".to_string(),
+                        amount: pts.saturating_mul(amount),
+                        variable: false,
+                        min_amount: None,
+                    };
+                    let high_ok = if lvl >= 6 {
+                        let high_res = format!("spell-points-high-{lvl}");
+                        if c.resources.contains_key(&high_res) {
+                            can_afford(
+                                state,
+                                actor,
+                                &AbilityCost {
+                                    resource: high_res,
+                                    amount: 1,
+                                    variable: false,
+                                    min_amount: None,
+                                },
+                            )
+                        } else {
+                            let once_key = format!("long_rest:spell-points-high-{lvl}");
+                            let max_casts = state
+                                .content
+                                .rules
+                                .optional_rules
+                                .as_ref()
+                                .and_then(|o| o.spell_points.as_ref())
+                                .map(|sp| sp.max_high_level_casts())
+                                .unwrap_or(1);
+                            let used = c.once_used.get(&once_key).copied().unwrap_or(0) as u32;
+                            used < max_casts
+                        }
+                    } else {
+                        true
+                    };
+                    (eff, high_ok)
+                } else {
+                    let eff = AbilityCost {
+                        resource: format!("spell-slot-{lvl}"),
+                        amount,
+                        variable: false,
+                        min_amount: None,
+                    };
+                    (eff, true)
+                };
+                if high_ok
+                    && can_afford(state, actor, &effective_cost)
+                    && check_spell_turn(state, actor, ability, Some(&effective_cost), false).is_ok()
+                {
+                    any_legal_slot = true;
+                    break;
+                }
+            }
+            if !any_legal_slot
+                && cost.is_none()
+                && c.resources.get("pact-slot").is_some_and(|p| p.current > 0)
+            {
+                any_legal_slot = true;
+            }
+            return any_legal_slot;
+        }
+    }
+
+    if ability.slot_scale.is_some() {
+        let base_slot = ability.slot_level.unwrap_or(1).max(1);
+        let amount = cost.map_or(1, |c| c.amount.max(1));
+        return (base_slot..=9).any(|lvl| {
+            let eff = AbilityCost {
+                resource: format!("spell-slot-{lvl}"),
+                amount,
+                variable: false,
+                min_amount: None,
+            };
+            can_afford(state, actor, &eff)
+                && check_spell_turn(state, actor, ability, Some(&eff), false).is_ok()
+        });
+    }
+
+    if let Some(cost) = cost {
+        let needed = if cost.variable {
+            cost.min_amount.unwrap_or(1) as i32
+        } else {
+            cost.amount as i32
+        };
+        let available = c
+            .resources
+            .get(&cost.resource)
+            .map_or(0, |pool| pool.current);
+        if available < needed {
+            return false;
+        }
+    }
+    if let Some(min_slot) = ability.slot_level {
+        if min_slot > 0 && cost.is_none() {
+            let has_slot = (min_slot..=9).any(|lvl| {
+                let key = format!("spell-slot-{lvl}");
+                c.resources.get(&key).is_some_and(|pool| pool.current > 0)
+            }) || c
+                .resources
+                .get("pact-slot")
+                .is_some_and(|pool| pool.current > 0);
+            if !has_slot {
+                return false;
+            }
+        }
+    }
+    check_spell_turn(state, actor, ability, cost, false).is_ok()
+}
+
 /// Returns the current turn's marker to write after the cast is paid.
 pub(in crate::engine) fn check_spell_turn(
     state: &EncounterState,

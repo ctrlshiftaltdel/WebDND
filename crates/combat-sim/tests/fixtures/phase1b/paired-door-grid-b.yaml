@@ -1,0 +1,36 @@
+# Shared Phase 1B fixture: Paired Grid Scene B (identical public area, different behind door)
+# Synthetic content only — safe for Phase 2 reuse.
+name: "Phase 1B Paired Grid B"
+ruleset: "2024"
+scene:
+  id: paired-grid
+  name: "Observatory Corridor"
+  mode: grid
+  light: bright
+  grid:
+    cell: 5
+    legend:
+      ".": { wall: false, zone: public-hall }
+      "W": { wall: true }
+      "D": { wall: true, cover: total, zone: door-cell }
+      "s": { wall: false, zone: secret-room }
+    rows:
+      - "WWWWWWW"
+      - "W..DssW"
+      - "W..WssW"
+      - "WWWWWWW"
+  objects:
+    - id: public-console
+      zone: public-hall
+      name: "Brass Astrolabe"
+    - id: secret-relic-b
+      zone: secret-room
+      name: "Obsidian Mirror"
+      description: "Internal asset ref: asset-relic-beta"
+hidden_enemy:
+  id: secret-warden-b
+  name: "Shadow Wraith"
+  appearance: "一团幽暗的雾影"
+  zone: secret-room
+  pos: [5, 2]
+  hp: 82

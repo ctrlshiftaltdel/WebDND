@@ -170,6 +170,12 @@ fn apply_damage_rolls_inner(
         None => 0,
     };
     state.combatants[target].hp = (before - hp_damage).max(floor);
+    log.record_damage(
+        &state.combatants[target].name,
+        &state.combatants[source].name,
+        total,
+        absorbed,
+    );
     if log.enabled() {
         log.log(format_args!(
             "{name} takes {total} damage ({}){}",

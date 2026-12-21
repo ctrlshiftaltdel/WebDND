@@ -130,7 +130,7 @@ pub(super) fn has_flag(state: &EncounterState, index: usize, flag: ConditionFlag
     false
 }
 
-pub(super) fn is_incapacitated(state: &EncounterState, index: usize) -> bool {
+pub(crate) fn is_incapacitated(state: &EncounterState, index: usize) -> bool {
     has_flag(state, index, ConditionFlag::Incapacitated)
 }
 

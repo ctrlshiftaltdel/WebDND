@@ -1,0 +1,36 @@
+# Shared Phase 1B fixture: Paired Grid Scene A (hidden behind closed door)
+# Synthetic content only — safe for Phase 2 reuse.
+name: "Phase 1B Paired Grid A"
+ruleset: "2024"
+scene:
+  id: paired-grid
+  name: "Observatory Corridor"
+  mode: grid
+  light: bright
+  grid:
+    cell: 5
+    legend:
+      ".": { wall: false, zone: public-hall }
+      "W": { wall: true }
+      "D": { wall: true, cover: total, zone: door-cell }
+      "s": { wall: false, zone: secret-room }
+    rows:
+      - "WWWWWWW"
+      - "W..DssW"
+      - "W..WssW"
+      - "WWWWWWW"
+  objects:
+    - id: public-console
+      zone: public-hall
+      name: "Brass Astrolabe"
+    - id: secret-relic-a
+      zone: secret-room
+      name: "Crimson Lantern"
+      description: "Internal asset ref: asset-relic-alpha"
+hidden_enemy:
+  id: secret-warden-a
+  name: "Gilded Gargoyle"
+  appearance: "一座沉默的石像"
+  zone: secret-room
+  pos: [5, 1]
+  hp: 45
